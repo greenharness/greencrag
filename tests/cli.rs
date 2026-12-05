@@ -29,7 +29,6 @@ fn assert_help(output: &Output) {
     ] {
         assert!(stdout.contains(needle), "help lacks {needle}");
     }
-    assert!(!stdout.contains("Flags win"));
 }
 
 #[test]

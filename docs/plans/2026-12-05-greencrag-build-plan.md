@@ -81,3 +81,18 @@ See Scope / out of scope above.
 - decisions: none — markdown only
 
 <!-- panel: repos=greentopo,greencrag,decisions adds=contract,lang:rust,cli,ops reviewers=backend,language,unix,tui,po,architect,platform body-sha=ce94f41a8f99 -->
+
+## P2 record
+- Phase P2 (scaffold) built in `541d1c1` and the review-fix commit after it; P3 to P6 are open, so `status` stays `active`.
+- `cargo fmt --check`, `clippy --all-targets --locked -D warnings`, `cargo test --locked` (11 tests), `cargo +1.74.0 build --locked`, `uvx pytest scripts` (10 passed): green.
+- `greencrag --version` → `greencrag 0.0.0`, exit 0. `--bogus --help` → help, exit 0. `check --help` → exit 0. `for x` → stderr `not implemented yet`, stdout empty, exit 2. No arguments and `--bogus` → exit 2.
+- `closed_stdout_exits_141` (closed stdout read end, `--help`) → 141. It needs Rust 1.87 and runs on the pinned toolchain; the msrv job only builds.
+- Not run: the workflows on GitHub, the pinned SSH keys against `api.github.com/meta`, the seeded `Formula/greencrag.rb`, the person's secrets.
+- Deferred to P5: `--clobber` on a re-run, a green `cargo test` before the release, the greentopo tarball checksum in `adr.yaml`.
+
+## Implementation review
+- implementation-review: round 1 approve-with-changes; Delta approve-with-changes, 2 same-line `let _ =` reasons and the "Flags win" assertion fixed.
+- backend: approve-with-changes, then Delta approve-with-changes; `--clobber` and test-before-release deferred to P5.
+- lang:rust: approve-with-changes, then Delta approve-with-changes; MSRV note on `std::io::pipe` kept as is: the msrv job only builds.
+- unix: approve-with-changes, then Delta approve.
+- platform: approve-with-changes, then Delta approve; pytest pinned to 9.2.0.

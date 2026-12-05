@@ -49,7 +49,7 @@ impl From<Exit> for ExitCode {
 /// Write a diagnostic to stderr. A failing stderr has nowhere to report to, so
 /// the error is ignored rather than turned into a panic.
 fn diag(message: &str) {
-    let _ = writeln!(std::io::stderr().lock(), "greencrag: {message}");
+    let _ = writeln!(std::io::stderr().lock(), "greencrag: {message}"); // stderr is closed: nowhere left to report it
 }
 
 /// Write to stdout, and end quietly when nobody is reading.
@@ -176,7 +176,7 @@ fn run(args: Vec<OsString>) -> Exit {
         Err(message) => {
             diag(&message);
             // The usage goes to stderr with the error: stdout stays data only.
-            let _ = write!(std::io::stderr().lock(), "{}", help_text());
+            let _ = write!(std::io::stderr().lock(), "{}", help_text()); // stderr is closed: nowhere left to report it
             Exit::Usage
         }
     }
