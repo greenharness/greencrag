@@ -1,0 +1,87 @@
+name: ADR
+
+# A separate workflow rather than a job in ci.yaml, deliberately. This job's
+# `GREENTOPO_VERSION` changes on every greentopo release, and the main CI has suites of
+# its own to pay for. Keeping the ADR check apart means a pin bump costs
+# seconds and queues nothing else.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  adr:
+    name: architecture decisions resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # The local gate reports a GAP rather than blocking when the binary is
+      # absent, which is correct — a command that never ran has judged nothing.
+      # That is why this job is not redundant: a contributor without `greentopo`
+      # installed is waved through locally and must still be unable to merge a
+      # corpus that no longer resolves.
+      - name: Ensure greentopo
+        env:
+          GREENTOPO_VERSION: 3.0.1
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The baked binary is an optimisation, not the pin. Accepting whatever
+          # the runner image happens to carry meant a version bump was silently
+          # ignored until the image rebuilt — which is how a 0.3.1 pin once ran
+          # 0.2.0 and reported the projection stale.
+          have=""
+          if command -v greentopo > /dev/null 2>&1; then
+            have="$(greentopo --version 2>/dev/null | awk '{print $2}')"
+          fi
+          if [ "$have" = "$GREENTOPO_VERSION" ]; then
+            greentopo --version
+            exit 0
+          fi
+          echo "::warning::runner carries greentopo ${have:-none}, this repository pins ${GREENTOPO_VERSION} — downloading it"
+          mkdir -p "$RUNNER_TEMP/bin"
+          # Through the API (`gh release download`), not the public download URL:
+          # that route throttles anonymous downloads, and it returned 504 for hours
+          # on 2026-11-08 while the API served the same files.
+          asset="greentopo-${GREENTOPO_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          for attempt in 1 2 3; do
+            rc=0
+            timeout 120 gh release download "v${GREENTOPO_VERSION}" --repo greenharness/greentopo \
+              --pattern "$asset" -O "$RUNNER_TEMP/$asset" --clobber || rc=$?
+            [ "$rc" = 0 ] && break
+            if [ "$attempt" = 3 ]; then
+              echo "::error::could not download $asset from greenharness/greentopo v${GREENTOPO_VERSION} (exit $rc; 124 = timed out after 120 s)"
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+          tar xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/bin" --strip-components=1 \
+            "greentopo-${GREENTOPO_VERSION}-x86_64-unknown-linux-gnu/greentopo"
+          chmod +x "$RUNNER_TEMP/bin/greentopo"
+          # GITHUB_PATH applies to LATER steps only.
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bin/greentopo" --version
+
+      # This repository keeps no records of its own: every decision it answers
+      # from is vendored. What this proves is that the vendored pack still
+      # parses and that nothing here contradicts it.
+      - name: greentopo check
+        run: greentopo check
+
+      # The areas above are a reviewed declaration of which parts of this
+      # repository are a command line or a UI; they decide which fleet rules
+      # the session hook shows. This says when a package stops matching them
+      # (exit 1) or could not be inspected (exit 3). Detection is advisory: a
+      # false positive belongs under `disclaims:` in .adr.yaml.
+      - name: The declared areas still describe the repository
+        run: greentopo traits --check
