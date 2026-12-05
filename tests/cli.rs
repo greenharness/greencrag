@@ -80,7 +80,7 @@ fn help_after_double_dash_is_an_operand() {
 
 #[test]
 fn stubs_exit_2_with_nothing_on_stdout() {
-    for command in ["check", "for", "show"] {
+    for command in ["for", "show"] {
         let output = run(&[command]);
         assert_eq!(output.status.code(), Some(2), "{command}");
         assert!(output.stdout.is_empty(), "{command}");
