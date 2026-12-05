@@ -1,0 +1,2 @@
+relais `features/*.md` at relais commit 8b2cea77e45ce7962c493041366f4e326d1ec29d (PR #716), copied unchanged.
+The test in `tests/check.rs` lints them clean.

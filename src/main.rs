@@ -145,6 +145,16 @@ const CHECK_FLAGS: [&str; 8] = [
     "--",
 ];
 
+/// The value of a flag that takes one: the next word.
+fn take_value(name: &str, next: Option<OsString>) -> Result<String, String> {
+    match next {
+        Some(v) => v
+            .into_string()
+            .map_err(|v| format!("argument is not valid UTF-8: {}", v.to_string_lossy())),
+        None => Err(format!("`{name}` needs a value (see --help)")),
+    }
+}
+
 /// Read the arguments. Help and version win over everything else before `--`,
 /// including a flag that would otherwise be an error.
 fn parse(args: Vec<OsString>) -> Result<Request, String> {
@@ -167,24 +177,42 @@ fn parse(args: Vec<OsString>) -> Result<Request, String> {
             return Ok(Request::Help);
         } else if arg == "-V" || arg == "--version" {
             return Ok(Request::Version);
-        } else if arg.starts_with('-') && arg != "-" {
-            let (name, inline) = match arg.split_once('=') {
-                Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
-                _ => (arg, None),
+        } else if let Some(long) = arg.strip_prefix("--") {
+            let (name, inline) = match long.split_once('=') {
+                Some((n, v)) => (format!("--{n}"), Some(v.to_string())),
+                None => (arg.to_string(), None),
             };
-            if VALUE_FLAGS.contains(&name) {
+            if VALUE_FLAGS.contains(&name.as_str()) {
                 let value = match inline {
                     Some(v) => v,
-                    None => match args.next() {
-                        Some(v) => v.into_string().map_err(|v| {
-                            format!("argument is not valid UTF-8: {}", v.to_string_lossy())
-                        })?,
-                        None => return Err(format!("`{name}` needs a value (see --help)")),
-                    },
+                    None => take_value(&name, args.next())?,
                 };
-                flags.push((name.to_string(), Some(value)));
+                flags.push((name, Some(value)));
+            } else if inline.is_some() {
+                return Err(format!("`{name}` takes no value (see --help)"));
             } else {
-                flags.push((name.to_string(), None));
+                flags.push((name, None));
+            }
+        } else if arg.starts_with('-') && arg != "-" {
+            // A bundle of short options: `-qC dir` and `-Cdir` read as in POSIX.
+            for (at, c) in arg.char_indices().skip(1) {
+                match c {
+                    'h' => return Ok(Request::Help),
+                    'V' => return Ok(Request::Version),
+                    _ => {}
+                }
+                let name = format!("-{c}");
+                if VALUE_FLAGS.contains(&name.as_str()) {
+                    let rest = &arg[at + c.len_utf8()..];
+                    let value = if rest.is_empty() {
+                        take_value(&name, args.next())?
+                    } else {
+                        rest.to_string()
+                    };
+                    flags.push((name, Some(value)));
+                    break;
+                }
+                flags.push((name, None));
             }
         } else {
             operands.push(arg.to_string());
@@ -237,9 +265,13 @@ fn parse(args: Vec<OsString>) -> Result<Request, String> {
 }
 
 /// Colour only on a terminal, never under `NO_COLOR`, never in `--json`.
-fn use_colour(json: bool) -> bool {
+fn colour_for(opts: &check::Options) -> check::Colour {
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-    !json && !no_color && std::io::stdout().is_terminal()
+    if opts.json || no_color || !std::io::stdout().is_terminal() {
+        check::Colour::Off
+    } else {
+        check::Colour::On
+    }
 }
 
 fn run(args: Vec<OsString>) -> Exit {
@@ -252,7 +284,7 @@ fn run(args: Vec<OsString>) -> Exit {
             emit(&format!("greencrag {}\n", env!("CARGO_PKG_VERSION")));
             Exit::Ok
         }
-        Ok(Request::Check(opts)) => match check::run(&opts, use_colour(opts.json)) {
+        Ok(Request::Check(opts)) => match check::run(&opts, colour_for(&opts)) {
             Ok(report) => {
                 if let Some(note) = &report.stderr {
                     diag(note);

@@ -10,6 +10,7 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
 /// What greentopo said about one id.
@@ -23,7 +24,9 @@ pub(crate) enum Lookup {
 
 /// How long one `greentopo show` may run.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
-/// How much of each output stream is read.
+/// How long to wait for a pipe to close once the child has exited.
+const GRACE: Duration = Duration::from_secs(1);
+/// How much of each output stream is kept.
 const OUTPUT_CAP: u64 = 64 * 1024;
 
 /// An id safe to pass as an argument: it cannot be read as a flag.
@@ -56,19 +59,8 @@ pub(crate) fn run(program: &str, root: &Path, id: &str, timeout: Duration) -> Lo
         }
         Err(e) => return Lookup::Unchecked(format!("cannot run `{program}`: {e}")),
     };
-    let readers = (child.stdout.take(), child.stderr.take());
-    let reader = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(p) = pipe {
-                // A broken pipe here only shortens what is read.
-                let _ = p.take(OUTPUT_CAP).read_to_end(&mut buf); // short read: classified from what arrived
-            }
-            buf
-        })
-    };
-    let out_thread = reader(readers.0.map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err_thread = reader(readers.1.map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let out_rx = capture(child.stdout.take());
+    let err_rx = capture(child.stderr.take());
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -83,9 +75,28 @@ pub(crate) fn run(program: &str, root: &Path, id: &str, timeout: Duration) -> Lo
             Err(e) => return Lookup::Unchecked(format!("cannot wait for `{program}`: {e}")),
         }
     };
-    let stdout = out_thread.join().unwrap_or_default();
-    let stderr = err_thread.join().unwrap_or_default();
+    // The child is gone, but a grandchild may still hold a pipe open: the
+    // wait for what it wrote is bounded too.
+    let (Ok(stdout), Ok(stderr)) = (out_rx.recv_timeout(GRACE), err_rx.recv_timeout(GRACE)) else {
+        return Lookup::Unchecked("greentopo left its output open after it exited".to_string());
+    };
     classify(status.code(), &stdout, &stderr)
+}
+
+/// Read one pipe on its own thread: up to `OUTPUT_CAP` bytes are kept and the
+/// rest is drained, so a chatty child never blocks on a full pipe.
+fn capture<R: Read + Send + 'static>(pipe: Option<R>) -> Receiver<Vec<u8>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        if let Some(mut p) = pipe {
+            // A read error only shortens what is kept; the answer is classified from it.
+            let _ = (&mut p).take(OUTPUT_CAP).read_to_end(&mut kept); // short read: see above
+            let _ = std::io::copy(&mut p, &mut std::io::sink()); // drain: the child must not block
+        }
+        let _ = tx.send(kept); // the receiver left after a timeout
+    });
+    rx
 }
 
 /// Read greentopo's answer. Pure, so the recorded fixtures test it.
@@ -163,12 +174,78 @@ mod tests {
         assert!(matches!(l, Lookup::Unchecked(m) if m.contains("not on PATH")));
     }
 
+    /// A stand-in `greentopo`: a shell script run as `<script> show <id>`.
+    fn stub(name: &str, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("greencrag-adr-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("greentopo");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
     #[test]
-    fn a_slow_binary_times_out() {
-        // `sleep` ignores the `show` and id arguments' meaning: it rejects them
-        // fast on some systems, so only assert that the answer is unchecked.
-        let l = run("sleep", Path::new("."), "5", Duration::from_millis(100));
-        assert!(matches!(l, Lookup::Unchecked(_)));
+    fn a_blocking_binary_times_out_and_returns_promptly() {
+        let p = stub("block", "exec sleep 5");
+        let started = Instant::now();
+        let l = run(
+            p.to_str().unwrap(),
+            Path::new("."),
+            "ADR-1",
+            Duration::from_millis(200),
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(
+            matches!(&l, Lookup::Unchecked(m) if m.contains("timed out")),
+            "{l:?}"
+        );
+    }
+
+    #[test]
+    fn a_grandchild_holding_the_pipe_does_not_hang_the_check() {
+        let p = stub("grandchild", "sleep 5 &\nexit 0");
+        let started = Instant::now();
+        let l = run(
+            p.to_str().unwrap(),
+            Path::new("."),
+            "ADR-1",
+            Duration::from_secs(5),
+        );
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(
+            matches!(&l, Lookup::Unchecked(m) if m.contains("left its output open")),
+            "{l:?}"
+        );
+    }
+
+    #[test]
+    fn a_noisy_binary_is_drained_not_blocked() {
+        let p = stub("noisy", "head -c 300000 /dev/zero\nexit 7");
+        let l = run(
+            p.to_str().unwrap(),
+            Path::new("."),
+            "ADR-1",
+            Duration::from_secs(5),
+        );
+        assert_eq!(l, Lookup::Unknown);
+    }
+
+    #[test]
+    fn exit_codes_through_a_stub() {
+        for (code, want) in [(0, Lookup::Known), (7, Lookup::Unknown)] {
+            let p = stub(&format!("exit{code}"), &format!("exit {code}"));
+            assert_eq!(
+                run(p.to_str().unwrap(), Path::new("."), "ADR-1", TIMEOUT),
+                want
+            );
+        }
+        let p = stub("exit3", "echo 'greentopo: no .adr.yaml' >&2\nexit 3");
+        let l = run(p.to_str().unwrap(), Path::new("."), "ADR-1", TIMEOUT);
+        assert_eq!(
+            l,
+            Lookup::Unchecked("greentopo exited 3: greentopo: no .adr.yaml".into())
+        );
     }
 
     #[test]

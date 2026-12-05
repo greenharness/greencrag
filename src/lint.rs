@@ -36,10 +36,13 @@ const FAN_OUT: [&str; 2] = ["hook:", "plugin:"];
 
 /// What `governed_by` resolution found about the run as a whole.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct GovernedBy {
-    /// `Some(reason)` when ADR ids could not be checked.
-    pub(crate) not_checked: Option<String>,
-    pub(crate) skipped: bool,
+pub(crate) enum GovernedBy {
+    #[default]
+    Checked,
+    /// `--no-governed-by`.
+    Skipped,
+    /// greentopo could not be asked; `unasked` entries were left unlooked-up.
+    NotChecked { reason: String, unasked: usize },
 }
 
 /// Everything the cross-file checks read.
@@ -53,20 +56,22 @@ pub(crate) struct Context<'a> {
 
 /// Run every cross-file check over the parsed features.
 pub(crate) fn run(features: &[Feature], mut cx: Context<'_>) -> (Vec<Finding>, GovernedBy) {
-    let mut out = Vec::new();
-    ids(features, &mut out);
-    let owned = code(features, cx.files, &mut out);
-    overlap(features, &owned, &mut out);
-    depends(features, &mut out);
+    let mut out = ids(features);
+    let (owned, empty) = code(features, cx.files);
+    out.extend(empty);
+    out.extend(overlap(features, &owned));
+    out.extend(depends(features));
     if let Some(s) = cx.surfaces {
-        surface_list(features, s, &mut out);
+        out.extend(surface_list(features, s));
     }
-    surface_names(features, &mut out);
-    let governed = governed_by(features, cx.adr.take(), &mut out);
+    out.extend(surface_names(features));
+    let (governed, unknown) = governed_by(features, cx.adr.take());
+    out.extend(unknown);
     (out, governed)
 }
 
-fn ids(features: &[Feature], out: &mut Vec<Finding>) {
+fn ids(features: &[Feature]) -> Vec<Finding> {
+    let mut out = Vec::new();
     let mut first: BTreeMap<&str, &Feature> = BTreeMap::new();
     for f in features {
         let Some(id) = &f.id else { continue };
@@ -83,6 +88,7 @@ fn ids(features: &[Feature], out: &mut Vec<Finding>) {
             }
         }
     }
+    out
 }
 
 /// For every feature, for every `code` entry, the files it covers.
@@ -121,8 +127,9 @@ fn expand<'a>(g: &str, files: &'a [String]) -> BTreeSet<&'a str> {
         .collect()
 }
 
-fn code<'a>(features: &[Feature], files: &'a [String], out: &mut Vec<Finding>) -> Owned<'a> {
-    features
+fn code<'a>(features: &[Feature], files: &'a [String]) -> (Owned<'a>, Vec<Finding>) {
+    let mut found = Vec::new();
+    let owned = features
         .iter()
         .map(|f| {
             f.code
@@ -130,7 +137,7 @@ fn code<'a>(features: &[Feature], files: &'a [String], out: &mut Vec<Finding>) -
                 .map(|e| {
                     let hit = expand(&e.glob, files);
                     if hit.is_empty() {
-                        out.push(Finding::new(
+                        found.push(Finding::new(
                             &f.file,
                             e.line,
                             Severity::Error,
@@ -142,11 +149,13 @@ fn code<'a>(features: &[Feature], files: &'a [String], out: &mut Vec<Finding>) -
                 })
                 .collect()
         })
-        .collect()
+        .collect();
+    (owned, found)
 }
 
 /// A file in two features' `code`, with no `path:symbol` entry splitting it.
-fn overlap(features: &[Feature], owned: &Owned<'_>, out: &mut Vec<Finding>) {
+fn overlap(features: &[Feature], owned: &Owned<'_>) -> Vec<Finding> {
+    let mut out = Vec::new();
     // file -> features that list it plain / by symbol
     let mut plain: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
     let mut by_symbol: BTreeSet<&str> = BTreeSet::new();
@@ -198,13 +207,15 @@ fn overlap(features: &[Feature], owned: &Owned<'_>, out: &mut Vec<Finding>) {
             }
         }
     }
+    out
 }
 
 /// `depends_on` is the union of the Scenarios' `after` ids.
-fn depends(features: &[Feature], out: &mut Vec<Finding>) {
+fn depends(features: &[Feature]) -> Vec<Finding> {
+    let mut out = Vec::new();
     let stems: BTreeSet<&str> = features.iter().map(|f| f.stem.as_str()).collect();
     // from -> to -> (file, line) of the first `After` line naming the edge
-    let mut edges: BTreeMap<&str, BTreeMap<&str, (&str, usize)>> = BTreeMap::new();
+    let mut edges: Edges = BTreeMap::new();
     for f in features {
         for a in &f.after {
             for id in &a.ids {
@@ -240,36 +251,65 @@ fn depends(features: &[Feature], out: &mut Vec<Finding>) {
             }
         }
     }
-    cycles(&edges, out);
+    out.extend(CycleWalk::new(&edges).run());
+    out
 }
 
-fn cycles(edges: &BTreeMap<&str, BTreeMap<&str, (&str, usize)>>, out: &mut Vec<Finding>) {
-    #[derive(Clone, Copy, PartialEq)]
-    enum Mark {
-        Open,
-        Done,
+/// feature -> the features it comes after -> where the edge was written.
+type Edges<'a> = BTreeMap<&'a str, BTreeMap<&'a str, (&'a str, usize)>>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    Open,
+    Done,
+}
+
+/// A depth-first walk of the `after` graph that reports each cycle once.
+struct CycleWalk<'a> {
+    edges: &'a Edges<'a>,
+    marks: BTreeMap<&'a str, Mark>,
+    path: Vec<&'a str>,
+    reported: BTreeSet<Vec<&'a str>>,
+    found: Vec<Finding>,
+}
+
+impl<'a> CycleWalk<'a> {
+    fn new(edges: &'a Edges<'a>) -> Self {
+        CycleWalk {
+            edges,
+            marks: BTreeMap::new(),
+            path: Vec::new(),
+            reported: BTreeSet::new(),
+            found: Vec::new(),
+        }
     }
-    fn visit<'a>(
-        node: &'a str,
-        edges: &BTreeMap<&'a str, BTreeMap<&'a str, (&'a str, usize)>>,
-        marks: &mut BTreeMap<&'a str, Mark>,
-        path: &mut Vec<&'a str>,
-        reported: &mut BTreeSet<Vec<&'a str>>,
-        out: &mut Vec<Finding>,
-    ) {
-        marks.insert(node, Mark::Open);
-        path.push(node);
-        for (&next, &(file, line)) in edges.get(node).into_iter().flatten() {
-            match marks.get(next) {
+
+    fn run(mut self) -> Vec<Finding> {
+        for &start in self.edges.keys() {
+            if !self.marks.contains_key(start) {
+                self.visit(start);
+            }
+        }
+        self.found
+    }
+
+    fn visit(&mut self, node: &'a str) {
+        self.marks.insert(node, Mark::Open);
+        self.path.push(node);
+        for (&next, &(file, line)) in self.edges.get(node).into_iter().flatten() {
+            match self.marks.get(next) {
                 Some(Mark::Open) => {
-                    let at = path.iter().position(|n| *n == next).unwrap_or(0);
-                    let cycle: Vec<&str> = path[at..].to_vec();
+                    // `next` is open, so it is on the path.
+                    let Some(at) = self.path.iter().position(|n| *n == next) else {
+                        continue;
+                    };
+                    let cycle: Vec<&str> = self.path[at..].to_vec();
                     let mut key = cycle.clone();
                     key.sort_unstable();
-                    if reported.insert(key) {
-                        let mut shown = cycle.clone();
+                    if self.reported.insert(key) {
+                        let mut shown = cycle;
                         shown.push(next);
-                        out.push(Finding::new(
+                        self.found.push(Finding::new(
                             file,
                             line,
                             Severity::Error,
@@ -279,25 +319,11 @@ fn cycles(edges: &BTreeMap<&str, BTreeMap<&str, (&str, usize)>>, out: &mut Vec<F
                     }
                 }
                 Some(Mark::Done) => {}
-                None => visit(next, edges, marks, path, reported, out),
+                None => self.visit(next),
             }
         }
-        path.pop();
-        marks.insert(node, Mark::Done);
-    }
-    let mut marks = BTreeMap::new();
-    let mut reported = BTreeSet::new();
-    for &start in edges.keys() {
-        if !marks.contains_key(start) {
-            visit(
-                start,
-                edges,
-                &mut marks,
-                &mut Vec::new(),
-                &mut reported,
-                out,
-            );
-        }
+        self.path.pop();
+        self.marks.insert(node, Mark::Done);
     }
 }
 
@@ -307,7 +333,8 @@ fn is_surface(name: &str) -> bool {
 
 /// A `cli:`, `tool:` or `slash:` key names one Scenario in one feature; a
 /// `hook:` or `plugin:` key may name one per feature, never two in a feature.
-fn surface_names(features: &[Feature], out: &mut Vec<Finding>) {
+fn surface_names(features: &[Feature]) -> Vec<Finding> {
+    let mut out = Vec::new();
     let mut seen: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
     for (fi, f) in features.iter().enumerate() {
         for s in f.scenarios.iter().filter(|s| is_surface(&s.text)) {
@@ -332,11 +359,13 @@ fn surface_names(features: &[Feature], out: &mut Vec<Finding>) {
             }
         }
     }
+    out
 }
 
 /// Against a surface list: every key has a Scenario, every surface Scenario
 /// is a key.
-fn surface_list(features: &[Feature], s: &Surfaces, out: &mut Vec<Finding>) {
+fn surface_list(features: &[Feature], s: &Surfaces) -> Vec<Finding> {
+    let mut out = Vec::new();
     let known: BTreeSet<&str> = s.keys.iter().map(|(k, _)| k.as_str()).collect();
     let named: BTreeSet<&str> = features
         .iter()
@@ -366,19 +395,20 @@ fn surface_list(features: &[Feature], s: &Surfaces, out: &mut Vec<Finding>) {
             }
         }
     }
+    out
 }
 
 fn governed_by(
     features: &[Feature],
     lookup: Option<&mut dyn FnMut(&str) -> Lookup>,
-    out: &mut Vec<Finding>,
-) -> GovernedBy {
-    let mut state = GovernedBy::default();
+) -> (GovernedBy, Vec<Finding>) {
+    let mut out = Vec::new();
     let Some(lookup) = lookup else {
-        state.skipped = true;
-        return state;
+        return (GovernedBy::Skipped, out);
     };
     let mut cache: BTreeMap<String, Lookup> = BTreeMap::new();
+    let mut not_checked: Option<String> = None;
+    let mut unasked = 0usize;
     for f in features {
         for g in &f.governed_by {
             if !adr::well_formed(&g.text) {
@@ -391,7 +421,8 @@ fn governed_by(
                 ));
                 continue;
             }
-            if state.not_checked.is_some() {
+            if not_checked.is_some() {
+                unasked += 1;
                 continue;
             }
             let answer = cache
@@ -407,11 +438,15 @@ fn governed_by(
                     "governed-by-unknown",
                     format!("greentopo does not know ADR `{}`", g.text),
                 )),
-                Lookup::Unchecked(why) => state.not_checked = Some(why),
+                Lookup::Unchecked(why) => not_checked = Some(why),
             }
         }
     }
-    state
+    let state = match not_checked {
+        Some(reason) => GovernedBy::NotChecked { reason, unasked },
+        None => GovernedBy::Checked,
+    };
+    (state, out)
 }
 
 #[cfg(test)]
@@ -584,7 +619,7 @@ mod tests {
                 .count(),
             2
         );
-        assert_eq!(g.not_checked, None);
+        assert_eq!(g, GovernedBy::Checked);
 
         // an unanswerable question stops the lookups and is one summary
         let mut calls = 0;
@@ -600,6 +635,12 @@ mod tests {
         let (found, g) = run(&[a, b], cx);
         assert_eq!(calls, 1);
         assert!(!checks(&found).contains(&"governed-by-unknown"));
-        assert_eq!(g.not_checked.as_deref(), Some("greentopo is not on PATH"));
+        assert_eq!(
+            g,
+            GovernedBy::NotChecked {
+                reason: "greentopo is not on PATH".into(),
+                unasked: 3
+            }
+        );
     }
 }

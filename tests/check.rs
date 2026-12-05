@@ -10,7 +10,7 @@ impl Repo {
     fn new(name: &str) -> Repo {
         let dir =
             std::env::temp_dir().join(format!("greencrag-test-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir); // absent on a first run
         fs::create_dir_all(dir.join("features")).unwrap();
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::write(dir.join("src/a.rs"), "").unwrap();
@@ -38,7 +38,7 @@ impl Repo {
 
 impl Drop for Repo {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.0); // best effort: a temp directory
     }
 }
 
@@ -233,11 +233,21 @@ fn governed_by_unchecked_is_one_summary_never_exit_3() {
 }
 
 #[test]
-fn an_unreadable_repository_is_exit_3() {
-    let o = Command::new(env!("CARGO_BIN_EXE_greencrag"))
-        .args(["check", "-C", "/nonexistent-greencrag-dir"])
-        .output()
-        .unwrap();
+fn no_features_directory_means_nothing_runs() {
+    let r = Repo::new("nofeatures");
+    fs::remove_dir_all(r.0.join("features")).unwrap();
+    let o = r.check(&[]);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(out(&o), "ok\n");
+    assert!(err(&o).contains("no features/ directory"));
+}
+
+#[test]
+fn an_unreadable_features_directory_is_exit_3() {
+    let r = Repo::new("notadir");
+    fs::remove_dir_all(r.0.join("features")).unwrap();
+    fs::write(r.0.join("features"), "a file, not a directory").unwrap();
+    let o = r.check(&[]);
     assert_eq!(o.status.code(), Some(3));
     assert!(o.stdout.is_empty());
     assert!(err(&o).contains("features directory"));
@@ -250,4 +260,69 @@ fn check_takes_no_operands() {
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn short_options_bundle_as_in_posix() {
+    let r = Repo::new("bundle");
+    r.write(
+        "features/one.md",
+        &feature("one", "src/a.rs", "cli:one", "-"),
+    );
+    let root = r.0.display().to_string();
+    for args in [
+        vec!["-qC", root.as_str()],
+        vec![format!("-qC{root}").leak() as &str],
+    ] {
+        let o = Command::new(env!("CARGO_BIN_EXE_greencrag"))
+            .arg("check")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(0), "{args:?} {}", err(&o));
+        assert_eq!(out(&o), "");
+    }
+}
+
+#[test]
+fn a_flag_without_a_value_refuses_one() {
+    let o = Command::new(env!("CARGO_BIN_EXE_greencrag"))
+        .args(["check", "--json=false"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("takes no value"));
+}
+
+/// relais's sixteen feature files are the format's reference: they lint clean.
+/// The files they name are made as empty stubs, so the `code` globs match.
+#[test]
+fn relais_features_lint_clean() {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/relais-features");
+    let r = Repo::new("relais");
+    let mut count = 0;
+    for entry in fs::read_dir(&fixtures).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        count += 1;
+        let text = fs::read_to_string(&path).unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        r.write(&format!("features/{name}"), &text);
+        let front = text.split("\n---\n").next().unwrap();
+        for line in front.lines().filter_map(|l| l.strip_prefix("  - ")) {
+            let file = line.split(':').next().unwrap().replace('*', "x");
+            let file = if file.ends_with('/') {
+                format!("{file}stub.rs")
+            } else {
+                file
+            };
+            r.write(&file, "");
+        }
+    }
+    assert_eq!(count, 16);
+    let o = r.check(&["--no-governed-by"]);
+    assert_eq!(o.status.code(), Some(0), "{}", out(&o));
+    assert_eq!(out(&o), "ok\n");
 }

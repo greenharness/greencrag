@@ -17,6 +17,13 @@ pub(crate) struct Options {
     pub(crate) quiet: bool,
 }
 
+/// Whether severities are drawn in colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Colour {
+    On,
+    Off,
+}
+
 /// The finished run: what to print, and what to say on stderr.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Report {
@@ -35,7 +42,7 @@ fn unreadable(what: &str, path: &Path, e: &std::io::Error) -> Unreadable {
 
 /// Every file of the repository, `/`-separated and relative: what git lists
 /// (tracked and untracked, ignored files left out), else a walk.
-fn repo_files(root: &Path) -> Vec<String> {
+fn repo_files(root: &Path) -> Result<Vec<String>, Unreadable> {
     let listed = Command::new("git")
         .args([
             "ls-files",
@@ -54,61 +61,90 @@ fn repo_files(root: &Path) -> Vec<String> {
                 .stdout
                 .split(|b| *b == 0)
                 .filter(|s| !s.is_empty())
+                // A path that is not UTF-8 cannot be written in a `code` glob.
                 .filter_map(|s| std::str::from_utf8(s).ok())
                 .filter(|p| root.join(p).exists())
                 .map(str::to_string)
                 .collect();
             files.sort();
-            return files;
+            return Ok(files);
         }
     }
-    let mut files = Vec::new();
-    walk(root, root, &mut files);
+    let mut files = walk(root, root)?;
     files.sort();
-    files
+    Ok(files)
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
+fn walk(root: &Path, dir: &Path) -> Result<Vec<String>, Unreadable> {
+    let mut found = Vec::new();
+    let entries = std::fs::read_dir(dir).map_err(|e| unreadable("the directory", dir, &e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| unreadable("an entry of", dir, &e))?;
         let path = entry.path();
         let name = entry.file_name();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
+        let kind = entry
+            .file_type()
+            .map_err(|e| unreadable("the file type of", &path, &e))?;
         if kind.is_dir() {
             if name != ".git" && name != "target" && name != "node_modules" {
-                walk(root, &path, out);
+                found.extend(walk(root, &path)?);
             }
         } else if let Ok(rel) = path.strip_prefix(root) {
             let parts: Vec<&str> = rel.iter().filter_map(|c| c.to_str()).collect();
+            // A path that is not UTF-8 cannot be written in a `code` glob.
             if parts.len() == rel.iter().count() {
-                out.push(parts.join("/"));
+                found.push(parts.join("/"));
             }
         }
     }
+    Ok(found)
 }
 
 /// Run the check.
-pub(crate) fn run(opts: &Options, colour: bool) -> Result<Report, Unreadable> {
+pub(crate) fn run(opts: &Options, colour: Colour) -> Result<Report, Unreadable> {
     let root = match &opts.root {
         Some(r) => r.clone(),
         None => {
             std::env::current_dir().map_err(|e| Unreadable(format!("no working directory: {e}")))?
         }
     };
+    if !root.is_dir() {
+        return Err(Unreadable(format!("{} is not a directory", root.display())));
+    }
     let dir = root.join("features");
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .map_err(|e| unreadable("the features directory", &dir, &e))?
-        .filter_map(Result::ok)
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".md") && n.len() > 3)
-        .collect();
+    // ADR-0093: with no `features/` nothing runs.
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut report = render(&[], &GovernedBy::default(), opts, colour);
+            report.stderr = Some("no features/ directory: nothing to check".to_string());
+            return Ok(report);
+        }
+        Err(e) => return Err(unreadable("the features directory", &dir, &e)),
+    };
+    let mut findings: Vec<Finding> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| unreadable("an entry of", &dir, &e))?;
+        match entry.file_name().into_string() {
+            Ok(name) if name.ends_with(".md") && name.len() > 3 => names.push(name),
+            Ok(_) => {}
+            Err(raw) => {
+                let shown = raw.to_string_lossy().into_owned();
+                if shown.ends_with(".md") {
+                    findings.push(Finding::new(
+                        &format!("features/{shown}"),
+                        1,
+                        Severity::Error,
+                        "frontmatter-parse",
+                        "the file name is not valid UTF-8",
+                    ));
+                }
+            }
+        }
+    }
     names.sort();
 
-    let mut findings: Vec<Finding> = Vec::new();
     let mut features: Vec<Feature> = Vec::new();
     for name in &names {
         let path = dir.join(name);
@@ -139,7 +175,7 @@ pub(crate) fn run(opts: &Options, colour: bool) -> Result<Report, Unreadable> {
         }
         None => None,
     };
-    let files = repo_files(&root);
+    let files = repo_files(&root)?;
     let mut ask = |id: &str| adr::show(&root, id);
     let adr: Option<&mut dyn FnMut(&str) -> Lookup> = if opts.no_governed_by {
         None
@@ -167,16 +203,21 @@ fn count(findings: &[Finding], s: Severity) -> usize {
     findings.iter().filter(|f| f.severity == s).count()
 }
 
-fn render(findings: &[Finding], governed: &GovernedBy, opts: &Options, colour: bool) -> Report {
+fn render(findings: &[Finding], governed: &GovernedBy, opts: &Options, colour: Colour) -> Report {
     let (errors, warnings, info) = (
         count(findings, Severity::Error),
         count(findings, Severity::Warning),
         count(findings, Severity::Info),
     );
-    let note = governed
-        .not_checked
-        .as_ref()
-        .map(|why| format!("governed-by: not checked ({why})"));
+    let note = match governed {
+        GovernedBy::NotChecked { reason, unasked: 0 } => {
+            Some(format!("governed-by: not checked ({reason})"))
+        }
+        GovernedBy::NotChecked { reason, unasked } => Some(format!(
+            "governed-by: not checked ({reason}; {unasked} more entries not looked up)"
+        )),
+        GovernedBy::Checked | GovernedBy::Skipped => None,
+    };
     if opts.json {
         return Report {
             stdout: json(findings, governed, (errors, warnings, info)),
@@ -187,7 +228,7 @@ fn render(findings: &[Finding], governed: &GovernedBy, opts: &Options, colour: b
     let mut out = String::new();
     for f in findings {
         let sev = f.severity.as_str();
-        let sev = if colour {
+        let sev = if colour == Colour::On {
             let code = match f.severity {
                 Severity::Error => "31",
                 Severity::Warning => "33",
@@ -235,7 +276,7 @@ fn esc(s: &str) -> String {
 }
 
 /// `greencrag.check/1`. `ok` is true when `check` exits 0: no error findings.
-fn json(findings: &[Finding], governed: &GovernedBy, n: (usize, usize, usize)) -> String {
+fn json(findings: &[Finding], governed: &GovernedBy, counts: (usize, usize, usize)) -> String {
     let items: Vec<String> = findings
         .iter()
         .map(|f| {
@@ -249,17 +290,17 @@ fn json(findings: &[Finding], governed: &GovernedBy, n: (usize, usize, usize)) -
             )
         })
         .collect();
-    let gb = match (&governed.not_checked, governed.skipped) {
-        (_, true) => "\"skipped\"".to_string(),
-        (Some(why), _) => format!("{{\"not_checked\":{}}}", esc(why)),
-        (None, false) => "\"checked\"".to_string(),
+    let gb = match governed {
+        GovernedBy::Skipped => "\"skipped\"".to_string(),
+        GovernedBy::NotChecked { reason, .. } => format!("{{\"not_checked\":{}}}", esc(reason)),
+        GovernedBy::Checked => "\"checked\"".to_string(),
     };
     format!(
         "{{\"schema\":\"greencrag.check/1\",\"ok\":{},\"errors\":{},\"warnings\":{},\"info\":{},\"governed_by\":{},\"findings\":[{}]}}\n",
-        n.0 == 0,
-        n.0,
-        n.1,
-        n.2,
+        counts.0 == 0,
+        counts.0,
+        counts.1,
+        counts.2,
         gb,
         items.join(",")
     )
