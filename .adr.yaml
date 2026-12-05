@@ -1,0 +1,23 @@
+# The decision registry for greencrag.
+#
+# This repository declares no architectural questions of its own: every
+# decision it lives under is a FLEET decision, made once in the `decisions`
+# repository and vendored below. A record here deciding one of their slots
+# would be a contradiction, not an override.
+#
+# `greentopo add github:fredericrous/decisions` refreshes the pack; nothing tells
+# this repository when a fleet decision changes, so `greentopo add --check` asks.
+
+packs:
+  - .adr/packs/decisions.pack
+
+scopes: []
+keys:
+
+# Which parts of this repository have which traits (greentopo SEMANTICS
+# section 2.5). `greentopo traits --check` reports a package this stops
+# describing.
+areas:
+  # cli: Cargo.toml — a `[[bin]]` target
+  "src/**": [cli]
+  "Cargo.toml": [cli]

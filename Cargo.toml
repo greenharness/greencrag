@@ -1,0 +1,39 @@
+[package]
+name = "greencrag"
+description = "Lint and query a repository's features/*.md feature map"
+version = "0.0.0"
+edition = "2021"
+# What the source is allowed to require. CI's `msrv` job is what keeps this
+# honest; a `rust-version` nobody compiles against is a comment with syntax.
+rust-version = "1.74"
+license = "MIT"
+repository = "https://github.com/greenharness/greencrag"
+authors = ["Frederic Rousseau"]
+
+[[bin]]
+name = "greencrag"
+path = "src/main.rs"
+
+[dependencies]
+# Caret on the minor that made `parse::unknown_fields` public (P1). Unused until
+# P3 (format and lint) first parses feature files with it.
+greentopo-core = "3.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+needless_pass_by_value = "warn"
+redundant_clone = "warn"
+
+[profile.release]
+strip = true
+opt-level = "s"
+lto = true
+# `panic = "abort"` is left out on purpose: a panic should unwind and end with
+# Rust's own status 101, which no exit code of ours may be confused with.
