@@ -19,13 +19,13 @@ greencrag show <id>        one feature, in full
 | 0 | clean: no findings, or the answer was printed |
 | 1 | findings were reported (`check`) |
 | 2 | usage error (also: a command not implemented yet) |
-| 3 | the repository could not be read |
+| 3 | repository unreadable, or output could not be written |
 | 4 | unknown id (`for`, `show`) |
 | 130 | interrupted (SIGINT) |
 | 141 | the reader of stdout went away (SIGPIPE) |
 
 greencrag writes no files and reads no configuration. The only environment
-variable is `NO_COLOR`; flags win. Data goes to stdout, diagnostics to stderr.
+variable is `NO_COLOR`. Data goes to stdout, diagnostics to stderr.
 
 ## Install
 

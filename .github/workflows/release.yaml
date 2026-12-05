@@ -18,7 +18,13 @@ on:
         required: false
 
 permissions:
-  contents: write
+  contents: read
+
+# One release run per ref; a second run queues rather than cancelling a
+# publish half way.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -41,6 +47,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: v
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           manifest=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
@@ -48,8 +56,7 @@ jobs:
             tag="${GITHUB_REF_NAME#v}"
             dry=false
           else
-            tag="${{ inputs.tag }}"
-            tag="${tag#v}"
+            tag="${INPUT_TAG#v}"
             [ -n "$tag" ] || tag="$manifest"
             dry=true
           fi
@@ -93,20 +100,27 @@ jobs:
             os: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install toolchain for ${{ matrix.target }}
-        run: rustup target add ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }} --bin greencrag
+      - name: Install toolchain for the target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: rustup target add "$TARGET"
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --target "$TARGET" --bin greencrag
 
       - name: Archive
         id: archive
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          version="${{ needs.guard.outputs.version }}"
-          name="greencrag-${version}-${{ matrix.target }}"
+          name="greencrag-${VERSION}-${TARGET}"
           staging="dist/$name"
           mkdir -p "$staging"
           cp README.md LICENSE "$staging/"
-          cp "target/${{ matrix.target }}/release/greencrag" "$staging/"
+          cp "target/${TARGET}/release/greencrag" "$staging/"
           (cd dist && tar czf "$name.tar.gz" "$name")
           echo "asset=dist/$name.tar.gz" >> "$GITHUB_OUTPUT"
 
@@ -116,12 +130,18 @@ jobs:
       - name: The packaged binary runs
         # aarch64 Linux builds on its own arch (native arm runner).
         if: matrix.target != 'x86_64-apple-darwin'
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          version="${{ needs.guard.outputs.version }}"
-          bin="dist/greencrag-${version}-${{ matrix.target }}/greencrag"
-          "$bin" --help | grep -q 'check'
-          "$bin" --version | grep -q "$version"
+          bin="dist/greencrag-${VERSION}-${TARGET}/greencrag"
+          # Captured, not piped: `grep -q` exiting early under pipefail would
+          # turn a broken pipe into a failure of a working binary.
+          help_text=$("$bin" --help)
+          grep -q 'check' <<< "$help_text"
+          version_text=$("$bin" --version)
+          grep -q "$VERSION" <<< "$version_text"
           echo "the packaged binary answers --help and --version"
 
       - uses: actions/upload-artifact@v4
@@ -130,19 +150,17 @@ jobs:
           path: ${{ steps.archive.outputs.asset }}
           if-no-files-found: error
 
-  # The blocking twin of ci.yaml's advisory audit — same parsing, opposite
-  # stakes. On a PR an advisory is information; on a TAG it is about to be
-  # compiled into four binaries and served to installers, so:
+  # On a TAG an advisory matters: the tree is about to be compiled into four
+  # binaries and served to installers, so:
   #
-  #   - a VULNERABILITY fails the release (the advisory ids decide, exactly
-  #     as in ci.yaml — the exit code alone conflates findings with fetch
-  #     failures);
+  #   - a VULNERABILITY fails the release (the advisory ids decide; the exit
+  #     code alone conflates findings with fetch failures);
   #   - warning-class advisories (unmaintained/unsound) stay named
-  #     annotations: the tree carries two today in the fleet's TUI stack,
-  #     and a gate nothing can pass is a gate people learn to delete;
-  #   - a fetch failure ALSO fails, unlike ci.yaml: "could not check" is not
-  #     "clean", and an unchecked tree does not ship. On a PR you retry
-  #     tomorrow; a release published today is immutable today.
+  #     annotations, because a gate nothing can pass is a gate people learn
+  #     to delete;
+  #   - a fetch failure ALSO fails: "could not check" is not "clean", and an
+  #     unchecked tree does not ship. A release published today is immutable
+  #     today.
   audit:
     name: no known vulnerabilities ship
     needs: guard
@@ -156,21 +174,16 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/.cargo/bin/cargo-audit
-          key: cargo-audit-${{ runner.os }}
+          key: cargo-audit-0.23.0-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Install cargo-audit
-        run: command -v cargo-audit > /dev/null || cargo install --locked cargo-audit
+        run: command -v cargo-audit > /dev/null || cargo install --locked cargo-audit --version 0.23.0
       - name: Audit the resolved tree
-        # `-e` is deliberately ABSENT from this shell, and the default one has
-        # it. GitHub runs `bash --noprofile --norc -e -o pipefail`, so the step
-        # aborted on the first non-zero exit and none of the logic below ever
-        # ran — the logic whose entire purpose is to tell "found
-        # vulnerabilities" apart from "could not check".
-        #
-        # It failed on the GOOD case. `grep` exits 1 when it matches nothing,
-        # `pipefail` makes the assignment inherit that, and `-e` killed the
-        # step. A clean tree was the one input that could not pass. amont does
-        # not hit this only because its tree carries two warning-class
-        # advisories, so its grep always matches; the bug is latent there.
+        # `-e` is deliberately ABSENT from this shell. GitHub's default is
+        # `bash --noprofile --norc -e -o pipefail`, which would abort on the
+        # first non-zero exit and never reach the logic below, whose whole
+        # purpose is to tell "found vulnerabilities" apart from "could not
+        # check". In particular `grep` exits 1 when it matches nothing, so a
+        # clean tree, the one input that must pass, would kill the step.
         shell: bash --noprofile --norc -uo pipefail {0}
         run: |
           set -uo pipefail
@@ -207,6 +220,8 @@ jobs:
     name: publish the release
     needs: [guard, build, audit]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -230,9 +245,9 @@ jobs:
           set -euo pipefail
           # Idempotent, because re-running a release is a normal thing to want.
           # `gh release create` fails outright on "a release with the same tag
-          # name already exists", which took down the whole run — and with it
-          # `publish-crates`, which needs this job. That is precisely backwards:
-          # the reason to re-run is usually that a LATER step failed.
+          # name already exists", which would take down the whole run, and with
+          # it `publish-crates`, which needs this job. The reason to re-run is
+          # usually that a LATER step failed.
           if gh release view "${GITHUB_REF_NAME}" > /dev/null 2>&1; then
             echo "release ${GITHUB_REF_NAME} already exists — refreshing its assets"
             gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
@@ -242,7 +257,7 @@ jobs:
             # whole story, and they are written for the history, not for
             # somebody deciding whether to upgrade. The guard job already
             # proved the CHANGELOG section exists. Matching on $2 rather
-            # than a prefix so extracting v1.0.2 can never grab v1.0.21.
+            # than a prefix so extracting v0.1.2 can never grab v0.1.21.
             notes=$(mktemp)
             awk -v ver="${GITHUB_REF_NAME}" '
               $1 == "##" && $2 == ver { grab = 1; next }
@@ -289,12 +304,11 @@ jobs:
     name: publish to crates.io
     needs: [guard, build, publish]
     # Keyed on the ref being a TAG, not on dry_run — so a `workflow_dispatch`
-    # against an existing tag (`gh workflow run release.yaml --ref v1.0.0`)
-    # publishes the crates without re-creating a GitHub release that already
+    # against an existing tag (`gh workflow run release.yaml --ref v0.1.0`)
+    # publishes the crate without re-creating a GitHub release that already
     # exists. That is the resume path when a publish failed for a reason
-    # outside this repository, which is exactly how v1.0.0 went: crates.io
-    # refuses any upload from an account with no verified email address, and
-    # says so with a 400 no amount of CI can fix.
+    # outside this repository (for example, crates.io refusing an account
+    # with no verified email address).
     # Gated on a repository VARIABLE, not just the tag, because this repository
     # does not yet carry the credential this job needs. A release that failed
     # three jobs on a missing secret would read as a broken release rather than
@@ -305,6 +319,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # greentopo-core is a registry dependency, already published, so one
       # crate is all there is to upload.
@@ -312,7 +328,7 @@ jobs:
       # Each publish is skipped when that exact version is already on crates.io,
       # so re-running a release after a partial failure resumes instead of
       # failing on "crate version already uploaded".
-      - name: Publish in dependency order
+      - name: Publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           VERSION: ${{ needs.guard.outputs.version }}
@@ -325,22 +341,16 @@ jobs:
           fi
 
           # No index polling of our own, and no pre-flight "is it already
-          # there?" API call. Both were mine and both were wrong:
-          #
-          #   * cargo ALREADY waits for the upload to become available — the
-          #     run log reads "waiting for X to be available at registry" then
-          #     "Published X". Polling on top of that was redundant.
-          #   * the crates.io API rate-limits datacenter IPs, so the poll saw
-          #     non-200 for a crate that had just published successfully and
-          #     failed the job ten minutes later. greentopo-core 1.0.1 was
-          #     live the whole time.
+          # there?" API call: cargo already waits for the upload to become
+          # available, and the crates.io API rate-limits datacenter IPs, so a
+          # poll of ours could report a live crate as missing.
           #
           # Idempotency comes from cargo's own answer instead. Re-running a
           # release must not fail on a crate that is already up, and "already
           # uploaded" is exactly that answer — anything else is a real failure.
           for crate in greencrag; do
             echo "→ publishing $crate $VERSION"
-            if out=$(cargo publish -p "$crate" 2>&1); then
+            if out=$(cargo publish --locked -p "$crate" 2>&1); then
               printf '%s\n' "$out"
             else
               printf '%s\n' "$out"
@@ -356,9 +366,8 @@ jobs:
           echo "### Published to crates.io" >> "$GITHUB_STEP_SUMMARY"
           echo "\`cargo install greencrag\` — v$VERSION" >> "$GITHUB_STEP_SUMMARY"
 
-  # The release's last manual step, retired. The tap formula was bumped by
-  # hand four times in three days — copy a version, copy four sha256 lines,
-  # push — and a transcription error there ships a formula brew refuses, or
+  # The tap formula is bumped by the release, not by hand: a transcription
+  # error in a copied version or sha256 line ships a formula brew refuses, or
   # worse, accepts. A release is not published until `brew upgrade` can see
   # it, so the release publishes it.
   #
@@ -392,6 +401,8 @@ jobs:
       VERSION: ${{ needs.guard.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # From the PUBLISHED release, not from this run's artifacts: the
       # formula must name the bytes an installer will actually download,
@@ -409,7 +420,13 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$TAP_DEPLOY_KEY" > ~/.ssh/tap_key
           chmod 600 ~/.ssh/tap_key
-          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+          # GitHub's published SSH host keys, from https://api.github.com/meta
+          # (`ssh_keys`), pinned rather than fetched with ssh-keyscan at run
+          # time. Refresh from that API if GitHub rotates them.
+          printf '%s\n' \
+            'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' \
+            'github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=' \
+            'github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=' >> ~/.ssh/known_hosts
           echo "GIT_SSH_COMMAND=ssh -i ~/.ssh/tap_key -o IdentitiesOnly=yes" >> "$GITHUB_ENV"
           GIT_SSH_COMMAND="ssh -i ~/.ssh/tap_key -o IdentitiesOnly=yes" \
             git clone --depth 1 git@github.com:fredericrous/homebrew-tap.git tap
@@ -441,17 +458,11 @@ jobs:
   # `publish-tap` above proves the file PARSES (`ruby -c`) and that its
   # checksums match the release. Neither is the question a user asks, which
   # is "does `brew install` work" — and the gap between those is not
-  # theoretical: this formula carried `bin.install "aval-agent"` for three
-  # releases after that binary left the archive in 1.20.0. `bin.install` on a
-  # file that is not there aborts the whole formula, so every `brew install`
-  # and `brew upgrade` failed outright:
-  #
-  #     Errno::ENOENT: No such file or directory - aval-agent
-  #
-  # Every one of those releases was green. The checksums matched, the syntax
-  # was valid, and `bump-tap.py` rewrites only the version and the four
-  # url/sha pairs, so nothing it touched would ever notice a stale install
-  # line. It was found by a human running `brew upgrade` by hand.
+  # theoretical: `bin.install` on a file that is not in the archive aborts
+  # the whole formula, so every `brew install` fails outright while the
+  # checksums match and the syntax is valid. `bump-tap.py` rewrites only the
+  # version and the four url/sha pairs, so nothing it touches would notice a
+  # stale install line.
   #
   # This job FAILS the run rather than warning. The release is already
   # published by the time it runs and cannot be unpublished, so the point is
@@ -486,7 +497,7 @@ jobs:
           set -euo pipefail
           greencrag --version | tee /tmp/v
           grep -qx "greencrag $VERSION" /tmp/v
-          
+
       # The formula's own test block, which is the only place the INSTALLED
       # artifact is exercised — and which referenced the departed binary too,
       # so it would have failed for the same reason had anyone run it.

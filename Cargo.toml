@@ -15,7 +15,8 @@ name = "greencrag"
 path = "src/main.rs"
 
 [dependencies]
-# Caret on the minor that made `parse::unknown_fields` public (P1).
+# Caret on the minor that made `parse::unknown_fields` public (P1). Unused until
+# P3 (format and lint) first parses feature files with it.
 greentopo-core = "3.1"
 
 [lints.rust]
@@ -34,5 +35,5 @@ redundant_clone = "warn"
 strip = true
 opt-level = "s"
 lto = true
-# `panic = "abort"` must not be added here: the `emit` wrapper and the exit
-# codes rely on normal unwinding behaviour.
+# `panic = "abort"` is left out on purpose: a panic should unwind and end with
+# Rust's own status 101, which no exit code of ours may be confused with.

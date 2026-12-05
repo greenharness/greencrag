@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Rewrite the homebrew formula for a release — asserts, not hope.
+"""Rewrite the homebrew formula for a release, and refuse on any surprise.
 
-The tap bump was the release's last manual step, done by hand four times in
-three days: copy a version, copy four sha256 lines, push. A transcription
-error there ships a formula brew refuses (checksum mismatch) or, worse,
-accepts. This script is the closed loop: it reads the release's own
-SHA256SUMS, rewrites exactly the url/sha pairs the formula declares, and
-refuses loudly on ANY surprise — a checksum file for the wrong version, a
-target the formula wants that the release did not build, a rewrite count
-other than what the formula carries, a stale version string surviving.
+Reads the release's own SHA256SUMS, rewrites exactly the url/sha pairs the
+formula declares, and exits 2 with a one-line reason on anything unexpected: a
+checksum file for the wrong version, a target the formula wants that the
+release did not build, a rewrite count other than what the formula carries, a
+stale version string surviving.
 
 Idempotent on purpose: re-run against a formula already at the version it
-produces byte-identical output, so the workflow's "nothing to commit" path
-is how a resumed release run no-ops.
+produces byte-identical output, so the workflow's "nothing to commit" path is
+how a resumed release run no-ops.
+
+Only plain `MAJOR.MINOR.PATCH` versions are accepted; a prerelease tag is
+refused rather than half-matched.
 
 Usage: bump-tap.py <version> <SHA256SUMS> <Formula/greencrag.rb>
 """
@@ -21,58 +21,74 @@ import pathlib
 import re
 import sys
 
+USAGE = "usage: bump-tap.py <version> <SHA256SUMS> <Formula/greencrag.rb>"
+EXPECTED_PAIRS = 4
+VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+
+
+def die(message: str) -> "None":
+    """Print one line to stderr and exit 2, the usage/refusal code."""
+    print(f"bump-tap: {message}", file=sys.stderr)
+    sys.exit(2)
+
 
 def main() -> None:
-    version, sums_path, formula_path = sys.argv[1:4]
-    version = version.lstrip("v")
+    if len(sys.argv) != 4:
+        die(USAGE)
+    version = sys.argv[1].removeprefix("v")
+    sums_file = pathlib.Path(sys.argv[2])
+    formula_file = pathlib.Path(sys.argv[3])
+    if not VERSION_RE.fullmatch(version):
+        die(f"version {version!r} is not MAJOR.MINOR.PATCH (prereleases are refused)")
 
     sums: dict[str, tuple[str, str]] = {}
-    for line in pathlib.Path(sums_path).read_text().splitlines():
+    for line in sums_file.read_text().splitlines():
         parts = line.split()
         if len(parts) != 2:
             continue
         sha, name = parts
-        m = re.fullmatch(r"greencrag-([0-9.]+)-(.+?)\.(?:tar\.gz|zip)", name)
-        if not m:
+        match = re.fullmatch(r"greencrag-([0-9.]+)-(.+?)\.tar\.gz", name)
+        if not match:
             continue
-        assert m.group(1) == version, (
-            f"SHA256SUMS is for {m.group(1)}, not {version} — wrong release?"
-        )
-        sums[m.group(2)] = (sha, name)
-    assert sums, f"no greencrag checksums parsed from {sums_path}"
+        if match.group(1) != version:
+            die(f"SHA256SUMS is for {match.group(1)}, not {version} — wrong release?")
+        sums[match.group(2)] = (sha, name)
+    if not sums:
+        die(f"no greencrag checksums parsed from {sums_file}")
 
-    formula = pathlib.Path(formula_path)
-    text = formula.read_text()
-    text, n_version = re.subn(
+    text = formula_file.read_text()
+    text, versions_rewritten = re.subn(
         r'version "[0-9.]+"', f'version "{version}"', text, count=1
     )
-    assert n_version == 1, "the formula carries no version line"
+    if versions_rewritten != 1:
+        die("the formula carries no version line")
 
-    def rewrite(m: "re.Match[str]") -> str:
-        target = m.group("target")
-        assert target in sums, (
-            f"the formula wants {target} and this release did not publish it"
-        )
+    def rewrite(pair: "re.Match[str]") -> str:
+        target = pair.group("target")
+        if target not in sums:
+            die(f"the formula wants {target} and this release did not publish it")
         sha, name = sums[target]
         return (
             f'url "https://github.com/greenharness/greencrag/releases/'
             f'download/v{version}/{name}"'
-            f'{m.group("mid")}sha256 "{sha}"'
+            f'{pair.group("mid")}sha256 "{sha}"'
         )
 
-    pair = re.compile(
+    pair_re = re.compile(
         r'url "https://github\.com/greenharness/greencrag/releases/'
         r'download/v[0-9.]+/greencrag-[0-9.]+-(?P<target>[a-z0-9_-]+)\.tar\.gz"'
         r'(?P<mid>\s+)sha256 "[0-9a-f]{64}"'
     )
-    text, n = pair.subn(rewrite, text)
-    assert n == 4, f"expected 4 url/sha pairs in the formula, rewrote {n}"
+    text, pairs_rewritten = pair_re.subn(rewrite, text)
+    if pairs_rewritten != EXPECTED_PAIRS:
+        die(f"expected {EXPECTED_PAIRS} url/sha pairs in the formula, rewrote {pairs_rewritten}")
 
     stale = set(re.findall(r"greencrag-([0-9.]+)-", text)) - {version}
-    assert not stale, f"stale release versions survived the rewrite: {stale}"
+    if stale:
+        die(f"stale release versions survived the rewrite: {sorted(stale)}")
 
-    formula.write_text(text)
-    print(f"formula -> {version} ({n} targets)")
+    formula_file.write_text(text)
+    print(f"formula -> {version} ({pairs_rewritten} targets)", file=sys.stderr)
 
 
 main()

@@ -1,17 +1,23 @@
-use std::process::Command;
+use std::process::{Command, Output};
 
-fn run(args: &[&str]) -> std::process::Output {
+fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_greencrag"))
         .args(args)
         .output()
         .unwrap()
 }
 
-#[test]
-fn help_lists_commands_and_exit_codes() {
-    let o = run(&["--help"]);
-    assert_eq!(o.status.code(), Some(0));
-    let t = String::from_utf8(o.stdout).unwrap();
+fn stdout_of(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+fn stderr_of(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+fn assert_help(output: &Output) {
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = stdout_of(output);
     for needle in [
         "check",
         "for <path>",
@@ -19,34 +25,113 @@ fn help_lists_commands_and_exit_codes() {
         "EXIT CODES",
         "unknown id",
         "NO_COLOR",
+        "output could not be written",
     ] {
-        assert!(t.contains(needle), "help lacks {needle}");
+        assert!(stdout.contains(needle), "help lacks {needle}");
+    }
+    assert!(!stdout.contains("Flags win"));
+}
+
+#[test]
+fn no_arguments_is_a_usage_error() {
+    let output = run(&[]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(stderr_of(&output).contains("USAGE"));
+}
+
+#[test]
+fn short_and_long_help() {
+    assert_help(&run(&["-h"]));
+    assert_help(&run(&["--help"]));
+}
+
+#[test]
+fn help_after_a_command_or_after_a_bad_flag() {
+    assert_help(&run(&["check", "--help"]));
+    assert_help(&run(&["--bogus", "--help"]));
+}
+
+#[test]
+fn help_subcommand() {
+    assert_help(&run(&["help", "check"]));
+    assert_help(&run(&["help"]));
+    assert_eq!(run(&["help", "nope"]).status.code(), Some(2));
+}
+
+#[test]
+fn short_and_long_version() {
+    for flag in ["-V", "--version"] {
+        let output = run(&[flag]);
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(
+            stdout_of(&output).trim(),
+            format!("greencrag {}", env!("CARGO_PKG_VERSION"))
+        );
     }
 }
 
 #[test]
-fn version_names_the_crate_version() {
-    let o = run(&["--version"]);
-    assert_eq!(o.status.code(), Some(0));
-    let t = String::from_utf8(o.stdout).unwrap();
-    assert_eq!(t.trim(), format!("greencrag {}", env!("CARGO_PKG_VERSION")));
+fn help_after_double_dash_is_an_operand() {
+    let output = run(&["for", "--", "--help"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(stderr_of(&output).contains("not implemented yet"));
 }
 
 #[test]
 fn stubs_exit_2_with_nothing_on_stdout() {
-    for cmd in ["check", "for", "show"] {
-        let o = run(&[cmd]);
-        assert_eq!(o.status.code(), Some(2), "{cmd}");
-        assert!(o.stdout.is_empty(), "{cmd}");
-        assert!(String::from_utf8(o.stderr)
-            .unwrap()
-            .contains("not implemented yet"));
+    for command in ["check", "for", "show"] {
+        let output = run(&[command]);
+        assert_eq!(output.status.code(), Some(2), "{command}");
+        assert!(output.stdout.is_empty(), "{command}");
+        assert!(stderr_of(&output).contains("not implemented yet"));
     }
 }
 
 #[test]
+fn unknown_flag_is_usage_and_named() {
+    let output = run(&["check", "--bogus"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(stderr_of(&output).contains("--bogus"));
+}
+
+#[test]
 fn unknown_command_is_usage() {
-    let o = run(&["frobnicate"]);
-    assert_eq!(o.status.code(), Some(2));
-    assert!(o.stdout.is_empty());
+    let output = run(&["frobnicate"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_argument_is_usage_and_named() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let output = Command::new(env!("CARGO_BIN_EXE_greencrag"))
+        .arg(OsStr::from_bytes(b"caf\xe9"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr_of(&output).contains("not valid UTF-8"));
+}
+
+/// The read end of the pipe is closed BEFORE the child is spawned, so the
+/// child's first write fails with EPIPE deterministically; there is no race
+/// between the reader closing and the writer writing. (`std::io::pipe` needs
+/// Rust 1.87; tests build with the pinned toolchain, not the MSRV.)
+#[cfg(unix)]
+#[test]
+fn closed_stdout_exits_141() {
+    use std::process::Stdio;
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = Command::new(env!("CARGO_BIN_EXE_greencrag"))
+        .arg("--help")
+        .stdout(Stdio::from(writer))
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(141));
 }
