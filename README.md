@@ -3,8 +3,8 @@
 Lint and query a repository's `features/*.md` feature map (ADR-0093,
 `harness.feature-map`).
 
-Status: scaffold. `check`, `for <path>...` and `show <id>` are stubs that print
-`not implemented yet` on stderr and exit 2; the real work lands in later phases.
+Status: `check` works. `for <path>...` and `show <id>` are stubs that print
+`not implemented yet` on stderr and exit 2 until the queries land.
 
 ```
 greencrag check            lint features/*.md
@@ -12,12 +12,41 @@ greencrag for <path>...    which feature owns each path
 greencrag show <id>        one feature, in full
 ```
 
+## check
+
+`greencrag check [-C <dir>] [--surfaces <file>] [--no-governed-by] [--json] [-q]`
+reads `features/*.md` under the repository root and prints one line per finding:
+
+```
+features/set-up-relais.md:7: error code-glob-empty: `src/gone/` matched no file in the repository
+1 errors, 0 warnings, 0 info
+```
+
+A clean run prints `ok`. `-q` prints findings only. `--json` prints one
+`greencrag.check/1` document. Colour is off under `NO_COLOR`, off a terminal
+and with `--json`.
+
+Front matter keys are `id`, `code` and `governed_by`; `depends_on` is derived
+from the `After, per Scenario` list in Notes and a written one is `key-unknown`.
+A `code` entry is a glob, a directory (`dir/`), or `path:symbol`.
+
+`governed_by` ids are looked up with `greentopo show <id>` in the repository
+root, once per distinct id, with no stdin and a 10 s limit. When greentopo is
+absent, slow, answers with another error or non-UTF-8, `check` prints one
+`governed-by: not checked (...)` line on stderr and carries on; it is never
+exit 3. `--no-governed-by` skips the lookup.
+
+`--surfaces <file>` takes one surface key per line (`cli:relais doctor`,
+`tool:onboard`, `slash:`, `hook:`, `plugin:`); every key then needs a Scenario
+named by it, and every surface Scenario must be a key. Without the file, only
+duplicate surface Scenarios are reported.
+
 ## Exit codes
 
 | code | meaning |
 |---|---|
 | 0 | clean: no findings, or the answer was printed |
-| 1 | findings were reported (`check`) |
+| 1 | error findings were reported (`check`); warnings and info alone exit 0 |
 | 2 | usage error (also: a command not implemented yet) |
 | 3 | repository unreadable, or output could not be written |
 | 4 | unknown id (`for`, `show`) |

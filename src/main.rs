@@ -1,14 +1,20 @@
 //! `greencrag` — lint and query a repository's `features/*.md` feature map.
 //!
-//! P2 scaffold: the command line, the exit codes and the output discipline are
-//! in place; `check`, `for` and `show` are stubs that exit 2 until P3/P4.
+//! `check` lints the feature files (P3); `for` and `show` are stubs that exit 2
+//! until P4.
 //!
 //! Writes no files. The only environment variable read is `NO_COLOR`. SIGINT
 //! is not handled: the default disposition ends the process by signal, which a
 //! shell reports as 130.
 
+mod adr;
+mod check;
+mod format;
+mod lint;
+
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// The exit codes, which are the contract. Every one is named in `--help`.
@@ -26,7 +32,7 @@ impl Exit {
     /// Every code with its meaning, so `--help` cannot drift from the enum.
     const ALL: [(Exit, &'static str); 6] = [
         (Exit::Ok, "clean: no findings, or the answer was printed"),
-        (Exit::Findings, "findings were reported (check)"),
+        (Exit::Findings, "error findings were reported (check)"),
         (
             Exit::Usage,
             "usage error (also: a command not implemented yet)",
@@ -84,6 +90,11 @@ USAGE
 
 COMMANDS
     check            lint features/*.md and report findings
+        --no-governed-by   skip the greentopo lookup of `governed_by` ids
+        --surfaces <file>  surface keys, one per line: each needs a Scenario
+        --json             one greencrag.check/1 document on stdout
+        -q, --quiet        findings only: no final tally
+        -C, --root <dir>   the repository root (default: the working directory)
     for <path>...    which feature owns each path
     show <id>        one feature, in full
 
@@ -103,6 +114,7 @@ EXIT CODES
 
 ENVIRONMENT
     NO_COLOR    set to disable colour; the only variable read
+                (colour is also off when stdout is not a terminal, or with --json)
 
 greencrag writes no files.
 ",
@@ -114,16 +126,43 @@ greencrag writes no files.
 enum Request {
     Help,
     Version,
-    Command(String),
+    Check(check::Options),
+    /// `for` and `show`: not implemented until P4.
+    Stub(String),
+}
+
+/// Flags that take a value, as `--flag value` or `--flag=value`.
+const VALUE_FLAGS: [&str; 3] = ["-C", "--root", "--surfaces"];
+
+const CHECK_FLAGS: [&str; 8] = [
+    "--no-governed-by",
+    "--json",
+    "-q",
+    "--quiet",
+    "-C",
+    "--root",
+    "--surfaces",
+    "--",
+];
+
+/// The value of a flag that takes one: the next word.
+fn take_value(name: &str, next: Option<OsString>) -> Result<String, String> {
+    match next {
+        Some(v) => v
+            .into_string()
+            .map_err(|v| format!("argument is not valid UTF-8: {}", v.to_string_lossy())),
+        None => Err(format!("`{name}` needs a value (see --help)")),
+    }
 }
 
 /// Read the arguments. Help and version win over everything else before `--`,
 /// including a flag that would otherwise be an error.
 fn parse(args: Vec<OsString>) -> Result<Request, String> {
     let mut operands: Vec<String> = Vec::new();
-    let mut unknown: Option<String> = None;
+    let mut flags: Vec<(String, Option<String>)> = Vec::new();
     let mut options_ended = false;
-    for arg in args {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
         let Some(arg) = arg.to_str() else {
             return Err(format!(
                 "argument is not valid UTF-8: {}",
@@ -138,24 +177,100 @@ fn parse(args: Vec<OsString>) -> Result<Request, String> {
             return Ok(Request::Help);
         } else if arg == "-V" || arg == "--version" {
             return Ok(Request::Version);
+        } else if let Some(long) = arg.strip_prefix("--") {
+            let (name, inline) = match long.split_once('=') {
+                Some((n, v)) => (format!("--{n}"), Some(v.to_string())),
+                None => (arg.to_string(), None),
+            };
+            if VALUE_FLAGS.contains(&name.as_str()) {
+                let value = match inline {
+                    Some(v) => v,
+                    None => take_value(&name, args.next())?,
+                };
+                flags.push((name, Some(value)));
+            } else if inline.is_some() {
+                return Err(format!("`{name}` takes no value (see --help)"));
+            } else {
+                flags.push((name, None));
+            }
         } else if arg.starts_with('-') && arg != "-" {
-            unknown.get_or_insert_with(|| arg.to_string());
+            // A bundle of short options: `-qC dir` and `-Cdir` read as in POSIX.
+            for (at, c) in arg.char_indices().skip(1) {
+                match c {
+                    'h' => return Ok(Request::Help),
+                    'V' => return Ok(Request::Version),
+                    _ => {}
+                }
+                let name = format!("-{c}");
+                if VALUE_FLAGS.contains(&name.as_str()) {
+                    let rest = &arg[at + c.len_utf8()..];
+                    let value = if rest.is_empty() {
+                        take_value(&name, args.next())?
+                    } else {
+                        rest.to_string()
+                    };
+                    flags.push((name, Some(value)));
+                    break;
+                }
+                flags.push((name, None));
+            }
         } else {
             operands.push(arg.to_string());
         }
     }
-    if let Some(flag) = unknown {
-        return Err(format!("unknown option `{flag}` (see --help)"));
+    let command = match operands.first().map(String::as_str) {
+        None => {
+            return match flags.first() {
+                Some((f, _)) => Err(format!("unknown option `{f}` (see --help)")),
+                None => Err("no command given (see --help)".to_string()),
+            }
+        }
+        Some("help") => {
+            if let Some((f, _)) = flags.first() {
+                return Err(format!("unknown option `{f}` (see --help)"));
+            }
+            return match operands.get(1).map(String::as_str) {
+                None => Ok(Request::Help),
+                Some(cmd) if COMMANDS.contains(&cmd) => Ok(Request::Help),
+                Some(cmd) => Err(format!("help: unknown command `{cmd}` (see --help)")),
+            };
+        }
+        Some(cmd) if COMMANDS.contains(&cmd) => cmd.to_string(),
+        Some(other) => return Err(format!("unknown command `{other}` (see --help)")),
+    };
+    if command != "check" {
+        if let Some((f, _)) = flags.first() {
+            return Err(format!("unknown option `{f}` (see --help)"));
+        }
+        return Ok(Request::Stub(command));
     }
-    match operands.first().map(String::as_str) {
-        None => Err("no command given (see --help)".to_string()),
-        Some("help") => match operands.get(1).map(String::as_str) {
-            None => Ok(Request::Help),
-            Some(cmd) if COMMANDS.contains(&cmd) => Ok(Request::Help),
-            Some(cmd) => Err(format!("help: unknown command `{cmd}` (see --help)")),
-        },
-        Some(cmd) if COMMANDS.contains(&cmd) => Ok(Request::Command(cmd.to_string())),
-        Some(other) => Err(format!("unknown command `{other}` (see --help)")),
+    let mut opts = check::Options::default();
+    for (name, value) in flags {
+        if !CHECK_FLAGS.contains(&name.as_str()) {
+            return Err(format!("unknown option `{name}` (see --help)"));
+        }
+        match (name.as_str(), value) {
+            ("--no-governed-by", _) => opts.no_governed_by = true,
+            ("--json", _) => opts.json = true,
+            ("-q" | "--quiet", _) => opts.quiet = true,
+            ("-C" | "--root", Some(v)) => opts.root = Some(PathBuf::from(v)),
+            ("--surfaces", Some(v)) => opts.surfaces = Some(PathBuf::from(v)),
+            _ => {}
+        }
+    }
+    if operands.len() > 1 {
+        return Err("check takes no operands (see --help)".to_string());
+    }
+    Ok(Request::Check(opts))
+}
+
+/// Colour only on a terminal, never under `NO_COLOR`, never in `--json`.
+fn colour_for(opts: &check::Options) -> check::Colour {
+    let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+    if opts.json || no_color || !std::io::stdout().is_terminal() {
+        check::Colour::Off
+    } else {
+        check::Colour::On
     }
 }
 
@@ -169,7 +284,24 @@ fn run(args: Vec<OsString>) -> Exit {
             emit(&format!("greencrag {}\n", env!("CARGO_PKG_VERSION")));
             Exit::Ok
         }
-        Ok(Request::Command(cmd)) => {
+        Ok(Request::Check(opts)) => match check::run(&opts, colour_for(&opts)) {
+            Ok(report) => {
+                if let Some(note) = &report.stderr {
+                    diag(note);
+                }
+                emit(&report.stdout);
+                if report.errors > 0 {
+                    Exit::Findings
+                } else {
+                    Exit::Ok
+                }
+            }
+            Err(check::Unreadable(message)) => {
+                diag(&message);
+                Exit::Unreadable
+            }
+        },
+        Ok(Request::Stub(cmd)) => {
             diag(&format!("{cmd}: not implemented yet"));
             Exit::Usage
         }
