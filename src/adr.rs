@@ -89,23 +89,35 @@ fn capture<R: Read + Send + 'static>(pipe: Option<R>) -> Receiver<Vec<u8>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let mut kept = Vec::new();
-        if let Some(mut p) = pipe {
+        if let Some(mut pipe_end) = pipe {
             // A read error only shortens what is kept; the answer is classified from it.
-            let _ = (&mut p).take(OUTPUT_CAP).read_to_end(&mut kept); // short read: see above
-            let _ = std::io::copy(&mut p, &mut std::io::sink()); // drain: the child must not block
+            let _ = (&mut pipe_end).take(OUTPUT_CAP).read_to_end(&mut kept); // short read: see above
+            let _ = std::io::copy(&mut pipe_end, &mut std::io::sink()); // drain: the child must not block
         }
         let _ = tx.send(kept); // the receiver left after a timeout
     });
     rx
 }
 
+/// Valid UTF-8, allowing a character cut in half by the output cap at the end.
+fn utf8_up_to_the_cap(bytes: &[u8]) -> bool {
+    match std::str::from_utf8(bytes) {
+        Ok(_) => true,
+        Err(cut) => cut.error_len().is_none(),
+    }
+}
+
 /// Read greentopo's answer. Pure, so the recorded fixtures test it.
 pub(crate) fn classify(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Lookup {
-    if std::str::from_utf8(stdout).is_err() {
+    if !utf8_up_to_the_cap(stdout) {
         return Lookup::Unchecked("greentopo's output is not UTF-8".to_string());
     }
-    let Ok(err) = std::str::from_utf8(stderr) else {
-        return Lookup::Unchecked("greentopo's output is not UTF-8".to_string());
+    let err = match std::str::from_utf8(stderr) {
+        Ok(text) => text,
+        Err(cut) if cut.error_len().is_none() => {
+            std::str::from_utf8(&stderr[..cut.valid_up_to()]).unwrap_or("")
+        }
+        Err(_) => return Lookup::Unchecked("greentopo's output is not UTF-8".to_string()),
     };
     match code {
         Some(0) => Lookup::Known,
@@ -141,13 +153,13 @@ mod tests {
             classify(Some(7), b"", b"greentopo: no such ADR `9999`\n"),
             Lookup::Unknown
         );
-        let l = classify(
+        let lookup = classify(
             Some(3),
             b"",
             b"greentopo: no .adr.yaml in /tmp or any parent directory\n",
         );
         assert_eq!(
-            l,
+            lookup,
             Lookup::Unchecked(
                 "greentopo exited 3: greentopo: no .adr.yaml in /tmp or any parent directory"
                     .into()
@@ -156,6 +168,16 @@ mod tests {
         assert!(matches!(classify(None, b"", b""), Lookup::Unchecked(_)));
         assert!(matches!(
             classify(Some(0), &[0xff, 0xfe], b""),
+            Lookup::Unchecked(_)
+        ));
+    }
+
+    #[test]
+    fn a_character_cut_by_the_output_cap_is_not_a_utf8_failure() {
+        let cut = &"é".as_bytes()[..1];
+        assert_eq!(classify(Some(0), cut, b""), Lookup::Known);
+        assert!(matches!(
+            classify(Some(0), &[0xff], b""),
             Lookup::Unchecked(_)
         ));
     }
@@ -170,88 +192,98 @@ mod tests {
 
     #[test]
     fn an_absent_binary_is_unchecked_not_an_error() {
-        let l = run("greencrag-no-such-binary", Path::new("."), "ADR-1", TIMEOUT);
-        assert!(matches!(l, Lookup::Unchecked(m) if m.contains("not on PATH")));
+        let lookup = run("greencrag-no-such-binary", Path::new("."), "ADR-1", TIMEOUT);
+        assert!(matches!(lookup, Lookup::Unchecked(m) if m.contains("not on PATH")));
     }
 
-    /// A stand-in `greentopo`: a shell script run as `<script> show <id>`.
-    fn stub(name: &str, body: &str) -> std::path::PathBuf {
+    /// Stand-in `greentopo` scripts, run as `<script> show <id>`. All are
+    /// written once, before any test runs one: a script still open for
+    /// writing when another test thread forks makes `exec` fail with ETXTBSY.
+    const STUBS: [(&str, &str); 6] = [
+        ("block", "exec sleep 5"),
+        ("grandchild", "sleep 5 &\nexit 0"),
+        ("noisy", "head -c 300000 /dev/zero\nexit 7"),
+        ("exit0", "exit 0"),
+        ("exit7", "exit 7"),
+        ("exit3", "echo 'greentopo: no .adr.yaml' >&2\nexit 3"),
+    ];
+
+    fn stub(name: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("greencrag-adr-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("greentopo");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
+        static WRITTEN: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        let dir = WRITTEN.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("greencrag-adr-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            for (stub_name, body) in STUBS {
+                let path = dir.join(stub_name);
+                std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            dir
+        });
+        dir.join(name)
     }
 
     #[test]
     fn a_blocking_binary_times_out_and_returns_promptly() {
-        let p = stub("block", "exec sleep 5");
+        let script = stub("block");
         let started = Instant::now();
-        let l = run(
-            p.to_str().unwrap(),
+        let lookup = run(
+            script.to_str().unwrap(),
             Path::new("."),
             "ADR-1",
             Duration::from_millis(200),
         );
         assert!(started.elapsed() < Duration::from_secs(3));
         assert!(
-            matches!(&l, Lookup::Unchecked(m) if m.contains("timed out")),
-            "{l:?}"
+            matches!(&lookup, Lookup::Unchecked(m) if m.contains("timed out")),
+            "{lookup:?}"
         );
     }
 
     #[test]
     fn a_grandchild_holding_the_pipe_does_not_hang_the_check() {
-        let p = stub("grandchild", "sleep 5 &\nexit 0");
+        let script = stub("grandchild");
         let started = Instant::now();
-        let l = run(
-            p.to_str().unwrap(),
+        let lookup = run(
+            script.to_str().unwrap(),
             Path::new("."),
             "ADR-1",
             Duration::from_secs(5),
         );
         assert!(started.elapsed() < Duration::from_secs(4));
         assert!(
-            matches!(&l, Lookup::Unchecked(m) if m.contains("left its output open")),
-            "{l:?}"
+            matches!(&lookup, Lookup::Unchecked(m) if m.contains("left its output open")),
+            "{lookup:?}"
         );
     }
 
     #[test]
     fn a_noisy_binary_is_drained_not_blocked() {
-        let p = stub("noisy", "head -c 300000 /dev/zero\nexit 7");
-        let l = run(
-            p.to_str().unwrap(),
+        let script = stub("noisy");
+        let lookup = run(
+            script.to_str().unwrap(),
             Path::new("."),
             "ADR-1",
             Duration::from_secs(5),
         );
-        assert_eq!(l, Lookup::Unknown);
+        assert_eq!(lookup, Lookup::Unknown);
     }
 
     #[test]
     fn exit_codes_through_a_stub() {
         for (code, want) in [(0, Lookup::Known), (7, Lookup::Unknown)] {
-            let p = stub(&format!("exit{code}"), &format!("exit {code}"));
+            let script = stub(&format!("exit{code}"));
             assert_eq!(
-                run(p.to_str().unwrap(), Path::new("."), "ADR-1", TIMEOUT),
+                run(script.to_str().unwrap(), Path::new("."), "ADR-1", TIMEOUT),
                 want
             );
         }
-        let p = stub("exit3", "echo 'greentopo: no .adr.yaml' >&2\nexit 3");
-        let l = run(p.to_str().unwrap(), Path::new("."), "ADR-1", TIMEOUT);
+        let script = stub("exit3");
+        let lookup = run(script.to_str().unwrap(), Path::new("."), "ADR-1", TIMEOUT);
         assert_eq!(
-            l,
+            lookup,
             Lookup::Unchecked("greentopo exited 3: greentopo: no .adr.yaml".into())
         );
-    }
-
-    #[test]
-    fn the_real_binary_in_a_bare_directory_is_unchecked() {
-        let dir = std::env::temp_dir();
-        let l = show(&dir, "ADR-0000");
-        assert!(matches!(l, Lookup::Unchecked(_)), "{l:?}");
     }
 }

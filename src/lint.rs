@@ -35,14 +35,16 @@ const SURFACE_KINDS: [&str; 5] = ["cli:", "tool:", "slash:", "hook:", "plugin:"]
 const FAN_OUT: [&str; 2] = ["hook:", "plugin:"];
 
 /// What `governed_by` resolution found about the run as a whole.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum GovernedBy {
-    #[default]
     Checked,
     /// `--no-governed-by`.
     Skipped,
     /// greentopo could not be asked; `unasked` entries were left unlooked-up.
-    NotChecked { reason: String, unasked: usize },
+    NotChecked {
+        reason: String,
+        unasked: usize,
+    },
 }
 
 /// Everything the cross-file checks read.

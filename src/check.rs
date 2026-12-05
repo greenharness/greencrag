@@ -55,9 +55,9 @@ fn repo_files(root: &Path) -> Result<Vec<String>, Unreadable> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
-    if let Ok(o) = listed {
-        if o.status.success() {
-            let mut files: Vec<String> = o
+    if let Ok(listing) = listed {
+        if listing.status.success() {
+            let mut files: Vec<String> = listing
                 .stdout
                 .split(|b| *b == 0)
                 .filter(|s| !s.is_empty())
@@ -116,7 +116,12 @@ pub(crate) fn run(opts: &Options, colour: Colour) -> Result<Report, Unreadable> 
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let mut report = render(&[], &GovernedBy::default(), opts, colour);
+            let governed = if opts.no_governed_by {
+                GovernedBy::Skipped
+            } else {
+                GovernedBy::Checked
+            };
+            let mut report = render(&[], &governed, opts, colour);
             report.stderr = Some("no features/ directory: nothing to check".to_string());
             return Ok(report);
         }
@@ -260,19 +265,19 @@ fn render(findings: &[Finding], governed: &GovernedBy, opts: &Options, colour: C
 }
 
 fn esc(s: &str) -> String {
-    let mut o = String::with_capacity(s.len() + 2);
-    o.push('"');
+    let mut quoted = String::with_capacity(s.len() + 2);
+    quoted.push('"');
     for c in s.chars() {
         match c {
-            '"' => o.push_str("\\\""),
-            '\\' => o.push_str("\\\\"),
-            '\n' => o.push_str("\\n"),
-            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
-            c => o.push(c),
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            c if (c as u32) < 0x20 => quoted.push_str(&format!("\\u{:04x}", c as u32)),
+            c => quoted.push(c),
         }
     }
-    o.push('"');
-    o
+    quoted.push('"');
+    quoted
 }
 
 /// `greencrag.check/1`. `ok` is true when `check` exits 0: no error findings.
