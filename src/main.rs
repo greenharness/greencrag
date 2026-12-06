@@ -378,7 +378,10 @@ fn finish(answer: Result<query::Answer, query::QueryError>) -> Exit {
             diag(&message);
             Exit::Unreadable
         }
-        Err(query::QueryError::UnknownId { id }) => {
+        Err(query::QueryError::UnknownId { id, notes }) => {
+            for note in &notes {
+                diag(note);
+            }
             diag(&format!("no feature with id `{}`", format::printable(&id)));
             Exit::UnknownId
         }

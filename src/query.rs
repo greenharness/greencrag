@@ -65,8 +65,10 @@ pub(crate) enum QueryError {
     StdinNotUtf8,
     /// The repository could not be read (exit 3).
     Repo(check::Unreadable),
-    /// `show` of an id no feature has (exit 4).
-    UnknownId { id: String },
+    /// `show` of an id no feature has (exit 4). `notes` are the stderr lines
+    /// of reading the features (a skipped file, no `features/`), so the
+    /// person learns why the id may be missing.
+    UnknownId { id: String, notes: Vec<String> },
 }
 
 impl From<check::Unreadable> for QueryError {
@@ -313,7 +315,15 @@ fn skipped_json(skipped: &[Skipped]) -> String {
 /// `greencrag show`: one feature in full.
 pub(crate) fn run_show(opts: &ShowOptions) -> Result<Answer, QueryError> {
     let loaded = usable(check::load(opts.root.as_deref())?);
-    let stdout = answer_show(loaded.features(), &opts.id, &loaded.skipped, opts.format)?;
+    let stdout = answer_show(loaded.features(), &opts.id, &loaded.skipped, opts.format).map_err(
+        |e| match e {
+            QueryError::UnknownId { id, .. } => QueryError::UnknownId {
+                id,
+                notes: loaded.notes(),
+            },
+            other => other,
+        },
+    )?;
     Ok(Answer {
         stdout,
         notes: loaded.notes(),
@@ -328,7 +338,10 @@ pub(crate) fn answer_show(
     format: Format,
 ) -> Result<String, QueryError> {
     let Some(feature) = features.iter().find(|f| feature_id(f) == id) else {
-        return Err(QueryError::UnknownId { id: id.to_string() });
+        return Err(QueryError::UnknownId {
+            id: id.to_string(),
+            notes: Vec::new(),
+        });
     };
     let view = View::of(feature);
     Ok(match format {
@@ -645,7 +658,7 @@ mod tests {
         assert!(json.starts_with("{\"schema\":\"greencrag.show/1\",\"id\":\"a\""));
         assert!(json.ends_with("\"skipped\":[]}\n"));
         match answer_show(&features, "zz", &[], Format::Text) {
-            Err(QueryError::UnknownId { id }) => assert_eq!(id, "zz"),
+            Err(QueryError::UnknownId { id, .. }) => assert_eq!(id, "zz"),
             other => panic!("expected UnknownId, got {other:?}"),
         }
     }

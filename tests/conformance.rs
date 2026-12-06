@@ -326,6 +326,10 @@ fn show_with_no_features_directory_is_exit_4() {
     let output = repo.run(&["show", "a", "--json"]);
     assert_eq!(output.status.code(), Some(4));
     assert!(output.stdout.is_empty());
+    // The reason the id is unknown reaches the person on exit 4 too.
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("no features/ directory"), "{stderr}");
+    assert!(stderr.contains("no feature with id `a`"), "{stderr}");
 }
 
 #[test]
