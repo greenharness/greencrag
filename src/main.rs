@@ -1,7 +1,6 @@
 //! `greencrag` — lint and query a repository's `features/*.md` feature map.
 //!
-//! `check` lints the feature files (P3); `for` and `show` are stubs that exit 2
-//! until P4.
+//! `check` lints the feature files; `for` and `show` query them.
 //!
 //! Writes no files. The only environment variable read is `NO_COLOR`. SIGINT
 //! is not handled: the default disposition ends the process by signal, which a
@@ -11,6 +10,7 @@ mod adr;
 mod check;
 mod format;
 mod lint;
+mod query;
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
@@ -33,15 +33,12 @@ impl Exit {
     const ALL: [(Exit, &'static str); 6] = [
         (Exit::Ok, "clean: no findings, or the answer was printed"),
         (Exit::Findings, "error findings were reported (check)"),
-        (
-            Exit::Usage,
-            "usage error (also: a command not implemented yet)",
-        ),
+        (Exit::Usage, "usage error"),
         (
             Exit::Unreadable,
             "repository unreadable, or output could not be written",
         ),
-        (Exit::UnknownId, "unknown id (for, show)"),
+        (Exit::UnknownId, "unknown id (show)"),
         (Exit::BrokenPipe, "the reader of stdout went away (SIGPIPE)"),
     ];
 }
@@ -77,7 +74,33 @@ fn emit(text: &str) {
     }
 }
 
-const COMMANDS: [&str; 3] = ["check", "for", "show"];
+/// The commands. Every `match` over one is exhaustive, so a new command fails
+/// to compile until each place that knows commands handles it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Check,
+    For,
+    Show,
+}
+
+impl Command {
+    fn named(name: &str) -> Option<Command> {
+        match name {
+            "check" => Some(Command::Check),
+            "for" => Some(Command::For),
+            "show" => Some(Command::Show),
+            _ => None,
+        }
+    }
+
+    fn allowed_flags(self) -> &'static [&'static str] {
+        match self {
+            Command::Check => &CHECK_FLAGS,
+            Command::For => &FOR_FLAGS,
+            Command::Show => &SHOW_FLAGS,
+        }
+    }
+}
 
 fn help_text() -> String {
     let mut text = String::from(
@@ -95,8 +118,14 @@ COMMANDS
         --json             one greencrag.check/1 document on stdout
         -q, --quiet        findings only: no final tally
         -C, --root <dir>   the repository root (default: the working directory)
-    for <path>...    which feature owns each path
+    for <path>...    which feature owns each path (features sorted by id)
+        --stdin            read the paths from stdin, one per line
+        -z                 with --stdin: NUL-separated paths
+        --json             one greencrag.for/1 document on stdout
+        -C, --root <dir>   the repository root (default: the working directory)
     show <id>        one feature, in full
+        --json             one greencrag.show/1 document on stdout
+        -C, --root <dir>   the repository root (default: the working directory)
 
 OPTIONS
     -h, --help       print this help and exit 0 (anywhere before `--`)
@@ -127,12 +156,16 @@ enum Request {
     Help,
     Version,
     Check(check::Options),
-    /// `for` and `show`: not implemented until P4.
-    Stub(String),
+    For(query::ForOptions),
+    Show(query::ShowOptions),
 }
 
 /// Flags that take a value, as `--flag value` or `--flag=value`.
 const VALUE_FLAGS: [&str; 3] = ["-C", "--root", "--surfaces"];
+
+const FOR_FLAGS: [&str; 5] = ["--json", "-C", "--root", "--stdin", "-z"];
+
+const SHOW_FLAGS: [&str; 3] = ["--json", "-C", "--root"];
 
 const CHECK_FLAGS: [&str; 8] = [
     "--no-governed-by",
@@ -231,37 +264,128 @@ fn parse(args: Vec<OsString>) -> Result<Request, String> {
             }
             return match operands.get(1).map(String::as_str) {
                 None => Ok(Request::Help),
-                Some(cmd) if COMMANDS.contains(&cmd) => Ok(Request::Help),
+                Some(cmd) if Command::named(cmd).is_some() => Ok(Request::Help),
                 Some(cmd) => Err(format!("help: unknown command `{cmd}` (see --help)")),
             };
         }
-        Some(cmd) if COMMANDS.contains(&cmd) => cmd.to_string(),
-        Some(other) => return Err(format!("unknown command `{other}` (see --help)")),
+        Some(name) => match Command::named(name) {
+            Some(command) => command,
+            None => return Err(format!("unknown command `{name}` (see --help)")),
+        },
     };
-    if command != "check" {
-        if let Some((f, _)) = flags.first() {
-            return Err(format!("unknown option `{f}` (see --help)"));
-        }
-        return Ok(Request::Stub(command));
+    let allowed = command.allowed_flags();
+    if let Some((name, _)) = flags.iter().find(|(n, _)| !allowed.contains(&n.as_str())) {
+        return Err(format!("unknown option `{name}` (see --help)"));
     }
+    match command {
+        Command::Check => parse_check(flags, &operands).map(Request::Check),
+        Command::For => parse_for(flags, operands).map(Request::For),
+        Command::Show => parse_show(flags, operands).map(Request::Show),
+    }
+}
+
+fn parse_check(flags: Flags, operands: &[String]) -> Result<check::Options, String> {
     let mut opts = check::Options::default();
     for (name, value) in flags {
-        if !CHECK_FLAGS.contains(&name.as_str()) {
-            return Err(format!("unknown option `{name}` (see --help)"));
-        }
         match (name.as_str(), value) {
             ("--no-governed-by", _) => opts.no_governed_by = true,
             ("--json", _) => opts.json = true,
             ("-q" | "--quiet", _) => opts.quiet = true,
             ("-C" | "--root", Some(v)) => opts.root = Some(PathBuf::from(v)),
             ("--surfaces", Some(v)) => opts.surfaces = Some(PathBuf::from(v)),
-            _ => {}
+            (other, _) => return Err(format!("unsupported use of `{other}` (see --help)")),
         }
     }
     if operands.len() > 1 {
         return Err("check takes no operands (see --help)".to_string());
     }
-    Ok(Request::Check(opts))
+    Ok(opts)
+}
+
+type Flags = Vec<(String, Option<String>)>;
+
+fn parse_for(flags: Flags, operands: Vec<String>) -> Result<query::ForOptions, String> {
+    let mut root = None;
+    let mut format = query::Format::Text;
+    let mut stdin = false;
+    let mut nul = false;
+    for (name, value) in flags {
+        match (name.as_str(), value) {
+            ("--json", None) => format = query::Format::Json,
+            ("--stdin", None) => stdin = true,
+            ("-z", None) => nul = true,
+            ("-C" | "--root", Some(v)) => root = Some(PathBuf::from(v)),
+            (other, _) => return Err(format!("unsupported use of `{other}` (see --help)")),
+        }
+    }
+    let paths: Vec<String> = operands.into_iter().skip(1).collect();
+    let source = match (stdin, nul) {
+        (false, true) => return Err("`-z` needs `--stdin` (see --help)".to_string()),
+        (true, _) if !paths.is_empty() => {
+            return Err("`--stdin` takes no path operands (see --help)".to_string())
+        }
+        (true, true) => query::PathSource::Stdin(query::Separator::Nul),
+        (true, false) => query::PathSource::Stdin(query::Separator::Newline),
+        (false, false) if paths.is_empty() => {
+            return Err("for needs a path, or `--stdin` (see --help)".to_string())
+        }
+        (false, false) => query::PathSource::Operands(paths),
+    };
+    Ok(query::ForOptions {
+        root,
+        format,
+        source,
+    })
+}
+
+fn parse_show(flags: Flags, operands: Vec<String>) -> Result<query::ShowOptions, String> {
+    let mut root = None;
+    let mut format = query::Format::Text;
+    for (name, value) in flags {
+        match (name.as_str(), value) {
+            ("--json", None) => format = query::Format::Json,
+            ("-C" | "--root", Some(v)) => root = Some(PathBuf::from(v)),
+            (other, _) => return Err(format!("unsupported use of `{other}` (see --help)")),
+        }
+    }
+    let mut ids = operands.into_iter().skip(1);
+    match (ids.next(), ids.next()) {
+        (Some(id), None) => Ok(query::ShowOptions { root, format, id }),
+        (None, _) => Err("show needs one id (see --help)".to_string()),
+        (Some(_), Some(_)) => Err("show takes exactly one id (see --help)".to_string()),
+    }
+}
+
+/// Print a finished query: its notes on stderr, its answer on stdout.
+fn finish(answer: Result<query::Answer, query::QueryError>) -> Exit {
+    match answer {
+        Ok(answer) => {
+            for note in &answer.notes {
+                diag(note);
+            }
+            emit(&answer.stdout);
+            Exit::Ok
+        }
+        Err(query::QueryError::Stdin(e)) => {
+            diag(&format!("cannot read stdin: {e}"));
+            Exit::Unreadable
+        }
+        Err(query::QueryError::StdinNotUtf8) => {
+            diag("stdin is not valid UTF-8");
+            Exit::Unreadable
+        }
+        Err(query::QueryError::Repo(check::Unreadable(message))) => {
+            diag(&message);
+            Exit::Unreadable
+        }
+        Err(query::QueryError::UnknownId { id, notes }) => {
+            for note in &notes {
+                diag(note);
+            }
+            diag(&format!("no feature with id `{}`", format::printable(&id)));
+            Exit::UnknownId
+        }
+    }
 }
 
 /// Colour only on a terminal, never under `NO_COLOR`, never in `--json`.
@@ -301,10 +425,8 @@ fn run(args: Vec<OsString>) -> Exit {
                 Exit::Unreadable
             }
         },
-        Ok(Request::Stub(cmd)) => {
-            diag(&format!("{cmd}: not implemented yet"));
-            Exit::Usage
-        }
+        Ok(Request::For(opts)) => finish(query::run_for(&opts, &mut std::io::stdin().lock())),
+        Ok(Request::Show(opts)) => finish(query::run_show(&opts)),
         Err(message) => {
             diag(&message);
             // The usage goes to stderr with the error: stdout stays data only.

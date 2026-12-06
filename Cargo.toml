@@ -37,3 +37,10 @@ opt-level = "s"
 lto = true
 # `panic = "abort"` is left out on purpose: a panic should unwind and end with
 # Rust's own status 101, which no exit code of ours may be confused with.
+
+[dev-dependencies]
+# Tests compare `--json` output to snapshots as parsed values, so key order and
+# spacing never matter. Dev only: the binary writes its JSON by hand. Pulls
+# itoa, memchr, serde_core and zmij; no build script reaches the binary; released often by dtolnay;
+# if abandoned, the tests could parse with greentopo-core's YAML dialect instead.
+serde_json = "1"

@@ -100,32 +100,35 @@ fn has_wildcard(g: &str) -> bool {
     g.contains(['*', '?'])
 }
 
-/// The files a `code` glob covers: a file it matches, or a directory it names
-/// (with a trailing `/` or not) and everything below it.
-fn expand<'a>(g: &str, files: &'a [String]) -> BTreeSet<&'a str> {
-    let g = g.trim_end_matches('/');
+/// Whether a `code` glob covers a path: the path itself matches, or the glob
+/// names a directory (with a trailing `/` or not) and the path is below it.
+pub(crate) fn matches(glob: &str, path: &str) -> bool {
+    let glob = glob.trim_end_matches('/');
+    if has_wildcard(glob) {
+        let mut end = 0;
+        let mut hit = glob::matches(glob, path);
+        while !hit {
+            match path[end..].find('/') {
+                Some(i) => {
+                    end += i;
+                    hit = glob::matches(glob, &path[..end]);
+                    end += 1;
+                }
+                None => break,
+            }
+        }
+        hit
+    } else {
+        path == glob || path.strip_prefix(glob).is_some_and(|r| r.starts_with('/'))
+    }
+}
+
+/// The files a `code` glob covers.
+pub(crate) fn expand<'a>(g: &str, files: &'a [String]) -> BTreeSet<&'a str> {
     files
         .iter()
         .map(String::as_str)
-        .filter(|p| {
-            if has_wildcard(g) {
-                let mut end = 0;
-                let mut hit = glob::matches(g, p);
-                while !hit {
-                    match p[end..].find('/') {
-                        Some(i) => {
-                            end += i;
-                            hit = glob::matches(g, &p[..end]);
-                            end += 1;
-                        }
-                        None => break,
-                    }
-                }
-                hit
-            } else {
-                *p == g || p.strip_prefix(g).is_some_and(|r| r.starts_with('/'))
-            }
-        })
+        .filter(|p| matches(g, p))
         .collect()
 }
 
