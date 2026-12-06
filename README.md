@@ -39,8 +39,10 @@ exit 3. `--no-governed-by` skips the lookup.
 `tool:onboard`, `slash:`, `hook:`, `plugin:`); every key then needs a Scenario
 named by it, and every surface Scenario must be a key. A key followed by
 ` | infra…` or ` | unmapped…` (`cli:relais native hello | infra`) is a surface
-no feature owns: it needs no Scenario. `spec:` keys need none either. Without
-the file, only duplicate surface Scenarios are reported.
+no feature owns: it needs no Scenario. The separator is exactly ` | ` (a bare
+`|` belongs to the key, as in `plugin:tool.check Write|Edit`), and any other
+label is ignored. `spec:` keys need no Scenario either. Without the file, only
+duplicate surface Scenarios are reported.
 
 ## for and show
 

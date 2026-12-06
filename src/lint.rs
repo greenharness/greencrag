@@ -22,30 +22,44 @@ pub(crate) struct SurfaceKey {
     /// `cli:relais doctor`.
     pub(crate) key: String,
     pub(crate) line: usize,
-    /// The `infra…` or `unmapped…` label after ` | `: the key is a surface,
-    /// but no feature owns it, so it needs no Scenario.
-    pub(crate) unowned: Option<String>,
+    pub(crate) owner: Owner,
+}
+
+/// Whether a feature owns a surface key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// A feature owns it: it needs a Scenario named by it.
+    Feature,
+    /// No feature owns it (its `infra…` or `unmapped…` label, kept for
+    /// reading the list): it needs no Scenario.
+    Nobody(String),
 }
 
 /// Parse a surface list: one key per line, `#` comments and blank lines
-/// skipped. A key may be followed by ` | <label>`; a label starting with
-/// `infra` or `unmapped` marks a surface no feature owns, as the t04 maps do.
+/// skipped. A key may be followed by ` | <label>`, the separator written
+/// exactly so (keys hold a bare `|`: `plugin:tool.check Write|Edit`). A label
+/// starting with `infra` or `unmapped` marks a surface no feature owns, as
+/// the t04 maps do; any other label is ignored.
 pub(crate) fn read_surfaces(file: &str, text: &str) -> Surfaces {
     let keys = text
         .lines()
         .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty() && !l.starts_with('#'))
-        .map(|(index, text)| {
-            let (key, label) = match text.split_once(" | ") {
+        .filter(|(_, raw)| !raw.trim().is_empty() && !raw.trim_start().starts_with('#'))
+        .map(|(index, raw)| {
+            let (key, label) = match raw.split_once(" | ") {
                 Some((key, rest)) => (key, Some(rest.trim())),
-                None => (text, None),
+                None => (raw, None),
+            };
+            let owner = match label {
+                Some(label) if label.starts_with("infra") || label.starts_with("unmapped") => {
+                    Owner::Nobody(label.to_string())
+                }
+                _ => Owner::Feature,
             };
             SurfaceKey {
                 key: key.trim().to_string(),
                 line: index + 1,
-                unowned: label
-                    .filter(|label| label.starts_with("infra") || label.starts_with("unmapped"))
-                    .map(str::to_string),
+                owner,
             }
         })
         .collect();
@@ -392,9 +406,10 @@ fn surface_names(features: &[Feature]) -> Vec<Finding> {
     out
 }
 
-/// Against a surface list: every owned surface key has a Scenario, every
-/// surface Scenario is a key. Other keys in the list (`spec:` headings) and
-/// unowned ones (`| infra`) need no Scenario, as in `mapcheck.py`.
+/// Against a surface list: every owned key has a Scenario, every surface
+/// Scenario is a key. `spec:` keys (doc headings) and unowned ones
+/// (`| infra`) need no Scenario, as in `mapcheck.py`; a mistyped kind
+/// (`clli:x`) still does, so the typo shows.
 fn surface_list(features: &[Feature], s: &Surfaces) -> Vec<Finding> {
     let mut out = Vec::new();
     let known: BTreeSet<&str> = s.keys.iter().map(|entry| entry.key.as_str()).collect();
@@ -405,7 +420,7 @@ fn surface_list(features: &[Feature], s: &Surfaces) -> Vec<Finding> {
     let owned = s
         .keys
         .iter()
-        .filter(|entry| is_surface(&entry.key) && entry.unowned.is_none());
+        .filter(|entry| !entry.key.starts_with("spec:") && entry.owner == Owner::Feature);
     for SurfaceKey { key, line, .. } in owned {
         if !named.contains(key.as_str()) {
             out.push(Finding::new(
@@ -631,26 +646,48 @@ mod tests {
     #[test]
     fn surface_list_asks_no_scenario_of_an_unowned_key() {
         let fs = files(&["a"]);
-        let text = "cli:x\ncli:y | infra:alpha\ncli:z | unmapped: outline only\ncli:w | alpha\n";
+        let text = "cli:x\ncli:y | infra:alpha\ncli:z | unmapped: outline only\n\
+                    cli:w | alpha\n  # indented comment\nplugin:tool.check Write|Edit\n\
+                    cli:v |infra\nclli:typo\n";
         let list = read_surfaces("surfaces.txt", text);
-        assert_eq!(list.keys[1].key, "cli:y");
-        assert_eq!(list.keys[1].unowned.as_deref(), Some("infra:alpha"));
-        assert_eq!(list.keys[3].unowned, None);
+        let parsed: Vec<(&str, usize, &Owner)> = list
+            .keys
+            .iter()
+            .map(|entry| (entry.key.as_str(), entry.line, &entry.owner))
+            .collect();
+        let nobody = |label: &str| Owner::Nobody(label.to_string());
+        assert_eq!(
+            parsed,
+            vec![
+                ("cli:x", 1, &Owner::Feature),
+                ("cli:y", 2, &nobody("infra:alpha")),
+                ("cli:z", 3, &nobody("unmapped: outline only")),
+                // any other label is ignored
+                ("cli:w", 4, &Owner::Feature),
+                // a bare `|` belongs to the key
+                ("plugin:tool.check Write|Edit", 6, &Owner::Feature),
+                // the separator is exactly ` | `
+                ("cli:v |infra", 7, &Owner::Feature),
+                ("clli:typo", 8, &Owner::Feature),
+            ]
+        );
         // A Scenario named by an unowned key is still a known surface.
         let a = feat("alpha", "a", "-", "cli:x");
         let b = feat("beta", "a", "-", "cli:y");
+        let c = feat("gamma", "a", "-", "plugin:tool.check Write|Edit");
         let cx = Context {
             files: &fs,
             surfaces: Some(&list),
             adr: None,
         };
-        let (found, _) = run(&[a, b], cx);
+        let (found, _) = run(&[a, b, c], cx);
         let unmapped: Vec<usize> = found
             .iter()
             .filter(|f| f.check == "surface-unmapped")
             .map(|f| f.line)
             .collect();
-        assert_eq!(unmapped, vec![4], "{found:?}");
+        // `cli:w`, the mis-separated `cli:v |infra` and the mistyped kind
+        assert_eq!(unmapped, vec![4, 7, 8], "{found:?}");
         assert!(!checks(&found).contains(&"surface-unknown"), "{found:?}");
     }
 
