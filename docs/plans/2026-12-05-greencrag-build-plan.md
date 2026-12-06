@@ -117,6 +117,10 @@ See Scope / out of scope above.
 - P4 lang:rust: approve-with-changes, then Delta approve; pure `answer_for`/`answer_show`, typed `QueryError`, `PathSource`, `Command` enum, refused flag values, `lint::matches`, `Usable` fixed.
 - P4 unix: approve-with-changes, Delta approve-with-changes, Delta 2 approve; exit-4 notes fixed; `deliberate:` `TERM=dumb`/`--no-color`, lone `-`, `--surfaces -` (P3's reviewed choices).
 - P4 platform: approve (round 1); `deliberate:` the 300 s `cargo test` limit in `relais.toml` (a warm run takes 3.7 s).
+- P6 implementation-review: approve-with-changes, then Delta approve; help and README labels fixed; `deliberate:` "as in `mapcheck.py`" kept (the typo clause states the difference); 60k+34k tokens.
+- P6 backend: approve-with-changes, then Delta approve; `spec:`-only exemption, indented `#`, tests fixed; `deliberate:` strict ` | ` (relais keys hold a bare `|`), other labels ignored silently (the key is still asked a Scenario).
+- P6 lang:rust: approve-with-changes, then Delta approve; `Owner` enum, `raw` name, whole-list assert fixed. P6 unix: approve-with-changes, then Delta approve; filter, help fixed.
+- P6 platform: approve (round 1; no platform files in the change). Round 3 was re-run on `e9d069f`'s code: same 7 findings.
 
 ## P4 decisions
 Taken before building P4, where t15 left the shape open; the conformance test states each.
@@ -145,7 +149,7 @@ Taken before building P4, where t15 left the shape open; the conformance test st
 - Not run: the workflows on GitHub; greenbelay and greenlift do not read `for/1` or `show/1` yet.
 
 ## P6 record
-- Run 2026-12-06, round 1: **fails as written, so P5 is held.** Pins: greencrag `2c22d00` (release build from `git archive`), relais `81714901f` (whole tree from `git archive`; `features/` last changed `8b2cea77e`), surface list `decisions:docs/programmes/feature-map/t04-evidence/surfaces.txt` (relais `a3ac8d277`, 133 keys). Raw output: `attestations/greencrag-p6-2026-12-06`.
+- Phase P6 built on `feat/prove`; P5 is open, so `status` stays `active`. Run 2026-12-06, round 1: **fails as written, so P5 is held.** Pins: greencrag `2c22d00` (release build from `git archive`), relais `81714901f` (whole tree from `git archive`; `features/` last changed `8b2cea77e`), surface list `decisions:docs/programmes/feature-map/t04-evidence/surfaces.txt` (relais `a3ac8d277`, 133 keys). Raw output: `attestations/greencrag-p6-2026-12-06`.
 - `check -C relais` → `ok` expected → `ok`, exit 0. (On `features/` alone, without the code tree, it gives 205 `code-glob-empty`: the check needs the whole tree.)
 - `check -C relais --surfaces surfaces.txt` → only stale-list findings expected → 47 `surface-unmapped`, 0 `surface-unknown`, 0 others, exit 1. **None of the 47 comes from staleness.** Against map-O (the round-8 map relais `features/` was converted from):
   - 31 are `spec:` keys. `mapcheck.py` asks a Scenario only of `cli:`/`tool:`/`slash:`/`hook:`/`plugin:` keys, so `surface_list` reporting `spec:` keys is a greencrag defect: the `surface-unknown` loop filters by `is_surface`, the `surface-unmapped` loop does not.
