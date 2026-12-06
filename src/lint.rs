@@ -367,8 +367,9 @@ fn surface_names(features: &[Feature]) -> Vec<Finding> {
     out
 }
 
-/// Against a surface list: every key has a Scenario, every surface Scenario
-/// is a key.
+/// Against a surface list: every surface key has a Scenario, every surface
+/// Scenario is a key. Other keys in the list (`spec:` headings) name no
+/// Scenario, as in `mapcheck.py`.
 fn surface_list(features: &[Feature], s: &Surfaces) -> Vec<Finding> {
     let mut out = Vec::new();
     let known: BTreeSet<&str> = s.keys.iter().map(|(k, _)| k.as_str()).collect();
@@ -376,7 +377,7 @@ fn surface_list(features: &[Feature], s: &Surfaces) -> Vec<Finding> {
         .iter()
         .flat_map(|f| f.scenarios.iter().map(|x| x.text.as_str()))
         .collect();
-    for (k, line) in &s.keys {
+    for (k, line) in s.keys.iter().filter(|(k, _)| is_surface(k)) {
         if !named.contains(k.as_str()) {
             out.push(Finding::new(
                 &s.file,
@@ -582,6 +583,20 @@ mod tests {
             .find(|f| f.check == "surface-unmapped")
             .unwrap();
         assert_eq!((um.file.as_str(), um.line), ("surfaces.txt", 3));
+    }
+
+    #[test]
+    fn surface_list_asks_no_scenario_of_a_spec_key() {
+        let fs = files(&["a"]);
+        let list = read_surfaces("surfaces.txt", "cli:x\nspec:§1 Purpose\n");
+        let a = feat("alpha", "a", "-", "cli:x");
+        let cx = Context {
+            files: &fs,
+            surfaces: Some(&list),
+            adr: None,
+        };
+        let (found, _) = run(&[a], cx);
+        assert!(!checks(&found).contains(&"surface-unmapped"), "{found:?}");
     }
 
     #[test]
