@@ -144,3 +144,12 @@ Taken before building P4, where t15 left the shape open; the conformance test st
 - Tests added: `tests/conformance.rs` (every t15 field typed on the 16 fixtures, scenario ids prefixed and unique, both snapshots, `skipped`, derived `depends_on`, slug repeats, exit 4 and its notes, usage errors, `--stdin` and `-z`, 141), `tests/cli.rs` (absolute and `./` paths, `-C` without a value), unit tests of `answer_for`, `answer_show`, `lint::matches` and the slug.
 - Not run: the workflows on GitHub; greenbelay and greenlift do not read `for/1` or `show/1` yet.
 
+## P6 record
+- Run 2026-12-06, round 1: **fails as written, so P5 is held.** Pins: greencrag `2c22d00` (release build from `git archive`), relais `81714901f` (whole tree from `git archive`; `features/` last changed `8b2cea77e`), surface list `decisions:docs/programmes/feature-map/t04-evidence/surfaces.txt` (relais `a3ac8d277`, 133 keys). Raw output: `attestations/greencrag-p6-2026-12-06`.
+- `check -C relais` → `ok` expected → `ok`, exit 0. (On `features/` alone, without the code tree, it gives 205 `code-glob-empty`: the check needs the whole tree.)
+- `check -C relais --surfaces surfaces.txt` → only stale-list findings expected → 47 `surface-unmapped`, 0 `surface-unknown`, 0 others, exit 1. **None of the 47 comes from staleness.** Against map-O (the round-8 map relais `features/` was converted from):
+  - 31 are `spec:` keys. `mapcheck.py` asks a Scenario only of `cli:`/`tool:`/`slash:`/`hook:`/`plugin:` keys, so `surface_list` reporting `spec:` keys is a greencrag defect: the `surface-unknown` loop filters by `is_surface`, the `surface-unmapped` loop does not.
+  - 16 are live surfaces map-O routes to `infra:` (14 `cli:relais native …`, `cli:relais coordinator daemon`, 2 `hook:relais hook …`). The t03 format has no C lines, so greencrag cannot know a key is infra.
+- Why the expectation was wrong: relais `features/` came from map-O, which was built on this same list, so checking against it shows only format gaps, never drift. The real drift at the pin (`surfaces_cli.py` run on it): `cli:relais programme adopt` is gone (removed in relais `53f40ce43`) but still has a Scenario (`features/work-programme-tickets.md:46`); `programme capacity`, `launch`, `launches`, `wait` and `watch` are new and have none. The tool/plugin/hook/slash keys have not been regenerated.
+- Measures: false positives 47 of 47, above the 1-in-4 hold line; unexpected findings 47, not 0.
+
