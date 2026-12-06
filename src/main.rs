@@ -74,7 +74,33 @@ fn emit(text: &str) {
     }
 }
 
-const COMMANDS: [&str; 3] = ["check", "for", "show"];
+/// The commands. Every `match` over one is exhaustive, so a new command fails
+/// to compile until each place that knows commands handles it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Check,
+    For,
+    Show,
+}
+
+impl Command {
+    fn named(name: &str) -> Option<Command> {
+        match name {
+            "check" => Some(Command::Check),
+            "for" => Some(Command::For),
+            "show" => Some(Command::Show),
+            _ => None,
+        }
+    }
+
+    fn allowed_flags(self) -> &'static [&'static str] {
+        match self {
+            Command::Check => &CHECK_FLAGS,
+            Command::For => &FOR_FLAGS,
+            Command::Show => &SHOW_FLAGS,
+        }
+    }
+}
 
 fn help_text() -> String {
     let mut text = String::from(
@@ -238,26 +264,27 @@ fn parse(args: Vec<OsString>) -> Result<Request, String> {
             }
             return match operands.get(1).map(String::as_str) {
                 None => Ok(Request::Help),
-                Some(cmd) if COMMANDS.contains(&cmd) => Ok(Request::Help),
+                Some(cmd) if Command::named(cmd).is_some() => Ok(Request::Help),
                 Some(cmd) => Err(format!("help: unknown command `{cmd}` (see --help)")),
             };
         }
-        Some(cmd) if COMMANDS.contains(&cmd) => cmd.to_string(),
-        Some(other) => return Err(format!("unknown command `{other}` (see --help)")),
+        Some(name) => match Command::named(name) {
+            Some(command) => command,
+            None => return Err(format!("unknown command `{name}` (see --help)")),
+        },
     };
-    let allowed: &[&str] = match command.as_str() {
-        "for" => &FOR_FLAGS,
-        "show" => &SHOW_FLAGS,
-        _ => &CHECK_FLAGS,
-    };
+    let allowed = command.allowed_flags();
     if let Some((name, _)) = flags.iter().find(|(n, _)| !allowed.contains(&n.as_str())) {
         return Err(format!("unknown option `{name}` (see --help)"));
     }
-    match command.as_str() {
-        "for" => return parse_for(flags, operands).map(Request::For),
-        "show" => return parse_show(flags, operands).map(Request::Show),
-        _ => {}
+    match command {
+        Command::Check => parse_check(flags, &operands).map(Request::Check),
+        Command::For => parse_for(flags, operands).map(Request::For),
+        Command::Show => parse_show(flags, operands).map(Request::Show),
     }
+}
+
+fn parse_check(flags: Flags, operands: &[String]) -> Result<check::Options, String> {
     let mut opts = check::Options::default();
     for (name, value) in flags {
         match (name.as_str(), value) {
@@ -266,56 +293,64 @@ fn parse(args: Vec<OsString>) -> Result<Request, String> {
             ("-q" | "--quiet", _) => opts.quiet = true,
             ("-C" | "--root", Some(v)) => opts.root = Some(PathBuf::from(v)),
             ("--surfaces", Some(v)) => opts.surfaces = Some(PathBuf::from(v)),
-            _ => {}
+            (other, _) => return Err(format!("unsupported use of `{other}` (see --help)")),
         }
     }
     if operands.len() > 1 {
         return Err("check takes no operands (see --help)".to_string());
     }
-    Ok(Request::Check(opts))
+    Ok(opts)
 }
 
 type Flags = Vec<(String, Option<String>)>;
 
 fn parse_for(flags: Flags, operands: Vec<String>) -> Result<query::ForOptions, String> {
-    let mut opts = query::ForOptions {
-        paths: operands.into_iter().skip(1).collect(),
-        ..query::ForOptions::default()
-    };
+    let mut root = None;
+    let mut format = query::Format::Text;
+    let mut stdin = false;
+    let mut nul = false;
     for (name, value) in flags {
         match (name.as_str(), value) {
-            ("--json", _) => opts.json = true,
-            ("--stdin", _) => opts.stdin = true,
-            ("-z", _) => opts.nul = true,
-            ("-C" | "--root", Some(v)) => opts.root = Some(PathBuf::from(v)),
-            _ => {}
+            ("--json", None) => format = query::Format::Json,
+            ("--stdin", None) => stdin = true,
+            ("-z", None) => nul = true,
+            ("-C" | "--root", Some(v)) => root = Some(PathBuf::from(v)),
+            (other, _) => return Err(format!("unsupported use of `{other}` (see --help)")),
         }
     }
-    if opts.nul && !opts.stdin {
-        return Err("`-z` needs `--stdin` (see --help)".to_string());
-    }
-    if opts.stdin && !opts.paths.is_empty() {
-        return Err("`--stdin` takes no path operands (see --help)".to_string());
-    }
-    if !opts.stdin && opts.paths.is_empty() {
-        return Err("for needs a path, or `--stdin` (see --help)".to_string());
-    }
-    Ok(opts)
+    let paths: Vec<String> = operands.into_iter().skip(1).collect();
+    let source = match (stdin, nul) {
+        (false, true) => return Err("`-z` needs `--stdin` (see --help)".to_string()),
+        (true, _) if !paths.is_empty() => {
+            return Err("`--stdin` takes no path operands (see --help)".to_string())
+        }
+        (true, true) => query::PathSource::Stdin(query::Separator::Nul),
+        (true, false) => query::PathSource::Stdin(query::Separator::Newline),
+        (false, false) if paths.is_empty() => {
+            return Err("for needs a path, or `--stdin` (see --help)".to_string())
+        }
+        (false, false) => query::PathSource::Operands(paths),
+    };
+    Ok(query::ForOptions {
+        root,
+        format,
+        source,
+    })
 }
 
 fn parse_show(flags: Flags, operands: Vec<String>) -> Result<query::ShowOptions, String> {
     let mut root = None;
-    let mut json = false;
+    let mut format = query::Format::Text;
     for (name, value) in flags {
         match (name.as_str(), value) {
-            ("--json", _) => json = true,
+            ("--json", None) => format = query::Format::Json,
             ("-C" | "--root", Some(v)) => root = Some(PathBuf::from(v)),
-            _ => {}
+            (other, _) => return Err(format!("unsupported use of `{other}` (see --help)")),
         }
     }
     let mut ids = operands.into_iter().skip(1);
     match (ids.next(), ids.next()) {
-        (Some(id), None) => Ok(query::ShowOptions { root, json, id }),
+        (Some(id), None) => Ok(query::ShowOptions { root, format, id }),
         (None, _) => Err("show needs one id (see --help)".to_string()),
         (Some(_), Some(_)) => Err("show takes exactly one id (see --help)".to_string()),
     }
@@ -331,12 +366,20 @@ fn finish(answer: Result<query::Answer, query::QueryError>) -> Exit {
             emit(&answer.stdout);
             Exit::Ok
         }
-        Err(query::QueryError::Unreadable(message)) => {
+        Err(query::QueryError::Stdin(e)) => {
+            diag(&format!("cannot read stdin: {e}"));
+            Exit::Unreadable
+        }
+        Err(query::QueryError::StdinNotUtf8) => {
+            diag("stdin is not valid UTF-8");
+            Exit::Unreadable
+        }
+        Err(query::QueryError::Repo(check::Unreadable(message))) => {
             diag(&message);
             Exit::Unreadable
         }
-        Err(query::QueryError::UnknownId(message)) => {
-            diag(&message);
+        Err(query::QueryError::UnknownId { id }) => {
+            diag(&format!("no feature with id `{}`", format::printable(&id)));
             Exit::UnknownId
         }
     }

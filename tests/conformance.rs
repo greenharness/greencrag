@@ -352,6 +352,40 @@ fn a_file_without_an_id_is_skipped_and_the_first_duplicate_wins() {
 }
 
 #[test]
+fn skipped_lists_a_file_without_an_id_and_a_duplicate_for_both_queries() {
+    let repo = Repo::empty("skipped");
+    let body =
+        "# T\n\n## Scenarios\n\n### s\n\n**Trigger.** t.\n**Outcome.** o.\n\n## Rules\n\n- r.\n";
+    for (file, front) in [
+        ("a", "id: dup\ncode:\n  - a.rs"),
+        ("b", "id: dup\ncode:\n  - b.rs"),
+        ("c", "code:\n  - c.rs"),
+    ] {
+        fs::write(
+            repo.0.join(format!("features/{file}.md")),
+            format!("---\n{front}\n---\n{body}"),
+        )
+        .unwrap();
+    }
+    for args in [&["for", "a.rs", "--json"][..], &["show", "dup", "--json"]] {
+        let answer = json(&repo.run(args));
+        let skipped = answer["skipped"].as_array().unwrap();
+        assert_eq!(skipped.len(), 2, "{args:?}");
+        let reason_of = |file: &str| {
+            skipped
+                .iter()
+                .find(|s| s["file"] == file)
+                .unwrap_or_else(|| panic!("{args:?}: {file} not skipped"))["reason"]
+                .as_str()
+                .unwrap()
+        };
+        assert!(reason_of("features/c.md").contains("no valid `id`"));
+        let duplicate = reason_of("features/b.md");
+        assert!(duplicate.contains("dup") && duplicate.contains("features/a.md"));
+    }
+}
+
+#[test]
 fn each_usage_error_exits_2_with_empty_stdout() {
     let repo = Repo::relais("usage");
     for args in [

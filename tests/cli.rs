@@ -125,3 +125,46 @@ fn closed_stdout_exits_141() {
         .unwrap();
     assert_eq!(status.code(), Some(141));
 }
+
+#[test]
+fn for_and_show_without_a_root_value_are_usage_errors() {
+    for args in [&["for", "-C"][..], &["show", "-C"], &["for", "a.rs", "-C"]] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn for_maps_an_absolute_path_under_the_root_and_a_dot_slash_path() {
+    let root = std::env::temp_dir().join(format!("greencrag-cli-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root); // absent on a first run
+    std::fs::create_dir_all(root.join("features")).unwrap();
+    std::fs::write(
+        root.join("features/a.md"),
+        "---\nid: a\ncode:\n  - src/a.rs\n  - src/b.rs\n---\n# A\n\n## Scenarios\n\n### s\n\n**Trigger.** t.\n**Outcome.** o.\n\n## Rules\n\n- r.\n",
+    )
+    .unwrap();
+    let absolute = root.join("src/a.rs");
+    let output = run(&[
+        "for",
+        "-C",
+        root.to_str().unwrap(),
+        absolute.to_str().unwrap(),
+        "./src/b.rs",
+        "--json",
+    ]);
+    let _ = std::fs::remove_dir_all(&root); // best-effort cleanup of a temp dir
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    let text = stdout_of(&output);
+    assert!(
+        text.contains("\"paths\":[\"src/a.rs\",\"src/b.rs\"]"),
+        "{text}"
+    );
+    assert!(text.contains("\"matched_total\":1"), "{text}");
+    assert!(
+        text.contains("\"matched_code\":[\"src/a.rs\",\"src/b.rs\"]"),
+        "{text}"
+    );
+    assert!(text.contains("\"unmatched_paths\":[]"), "{text}");
+}
