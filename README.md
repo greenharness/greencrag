@@ -37,8 +37,10 @@ exit 3. `--no-governed-by` skips the lookup.
 
 `--surfaces <file>` takes one surface key per line (`cli:relais doctor`,
 `tool:onboard`, `slash:`, `hook:`, `plugin:`); every key then needs a Scenario
-named by it, and every surface Scenario must be a key. Without the file, only
-duplicate surface Scenarios are reported.
+named by it, and every surface Scenario must be a key. A key followed by
+` | infra…` or ` | unmapped…` (`cli:relais native hello | infra`) is a surface
+no feature owns: it needs no Scenario. `spec:` keys need none either. Without
+the file, only duplicate surface Scenarios are reported.
 
 ## for and show
 

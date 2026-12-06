@@ -114,7 +114,8 @@ USAGE
 COMMANDS
     check            lint features/*.md and report findings
         --no-governed-by   skip the greentopo lookup of `governed_by` ids
-        --surfaces <file>  surface keys, one per line: each needs a Scenario
+        --surfaces <file>  surface keys, one per line: each needs a Scenario,
+                           unless marked `<key> | infra`
         --json             one greencrag.check/1 document on stdout
         -q, --quiet        findings only: no final tally
         -C, --root <dir>   the repository root (default: the working directory)

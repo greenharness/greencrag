@@ -9,20 +9,45 @@ use greentopo_core::glob;
 use crate::adr::{self, Lookup};
 use crate::format::{Feature, Finding, Severity};
 
-/// A surface key (`cli:relais doctor`) with the line of the list it came from.
+/// A surface list: its file name and its keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Surfaces {
     pub(crate) file: String,
-    pub(crate) keys: Vec<(String, usize)>,
+    pub(crate) keys: Vec<SurfaceKey>,
 }
 
-/// Parse a surface list: one key per line, `#` comments and blank lines skipped.
+/// One line of a surface list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SurfaceKey {
+    /// `cli:relais doctor`.
+    pub(crate) key: String,
+    pub(crate) line: usize,
+    /// The `infra…` or `unmapped…` label after ` | `: the key is a surface,
+    /// but no feature owns it, so it needs no Scenario.
+    pub(crate) unowned: Option<String>,
+}
+
+/// Parse a surface list: one key per line, `#` comments and blank lines
+/// skipped. A key may be followed by ` | <label>`; a label starting with
+/// `infra` or `unmapped` marks a surface no feature owns, as the t04 maps do.
 pub(crate) fn read_surfaces(file: &str, text: &str) -> Surfaces {
     let keys = text
         .lines()
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty() && !l.starts_with('#'))
-        .map(|(i, l)| (l.trim().to_string(), i + 1))
+        .map(|(i, l)| {
+            let (key, label) = match l.split_once(" | ") {
+                Some((k, rest)) => (k, Some(rest.trim())),
+                None => (l, None),
+            };
+            SurfaceKey {
+                key: key.trim().to_string(),
+                line: i + 1,
+                unowned: label
+                    .filter(|x| x.starts_with("infra") || x.starts_with("unmapped"))
+                    .map(str::to_string),
+            }
+        })
         .collect();
     Surfaces {
         file: file.to_string(),
@@ -367,17 +392,21 @@ fn surface_names(features: &[Feature]) -> Vec<Finding> {
     out
 }
 
-/// Against a surface list: every surface key has a Scenario, every surface
-/// Scenario is a key. Other keys in the list (`spec:` headings) name no
-/// Scenario, as in `mapcheck.py`.
+/// Against a surface list: every owned surface key has a Scenario, every
+/// surface Scenario is a key. Other keys in the list (`spec:` headings) and
+/// unowned ones (`| infra`) need no Scenario, as in `mapcheck.py`.
 fn surface_list(features: &[Feature], s: &Surfaces) -> Vec<Finding> {
     let mut out = Vec::new();
-    let known: BTreeSet<&str> = s.keys.iter().map(|(k, _)| k.as_str()).collect();
+    let known: BTreeSet<&str> = s.keys.iter().map(|k| k.key.as_str()).collect();
     let named: BTreeSet<&str> = features
         .iter()
         .flat_map(|f| f.scenarios.iter().map(|x| x.text.as_str()))
         .collect();
-    for (k, line) in s.keys.iter().filter(|(k, _)| is_surface(k)) {
+    let owned = s
+        .keys
+        .iter()
+        .filter(|k| is_surface(&k.key) && k.unowned.is_none());
+    for SurfaceKey { key: k, line, .. } in owned {
         if !named.contains(k.as_str()) {
             out.push(Finding::new(
                 &s.file,
@@ -597,6 +626,32 @@ mod tests {
         };
         let (found, _) = run(&[a], cx);
         assert!(!checks(&found).contains(&"surface-unmapped"), "{found:?}");
+    }
+
+    #[test]
+    fn surface_list_asks_no_scenario_of_an_unowned_key() {
+        let fs = files(&["a"]);
+        let text = "cli:x\ncli:y | infra:alpha\ncli:z | unmapped: outline only\ncli:w | alpha\n";
+        let list = read_surfaces("surfaces.txt", text);
+        assert_eq!(list.keys[1].key, "cli:y");
+        assert_eq!(list.keys[1].unowned.as_deref(), Some("infra:alpha"));
+        assert_eq!(list.keys[3].unowned, None);
+        // A Scenario named by an unowned key is still a known surface.
+        let a = feat("alpha", "a", "-", "cli:x");
+        let b = feat("beta", "a", "-", "cli:y");
+        let cx = Context {
+            files: &fs,
+            surfaces: Some(&list),
+            adr: None,
+        };
+        let (found, _) = run(&[a, b], cx);
+        let unmapped: Vec<usize> = found
+            .iter()
+            .filter(|f| f.check == "surface-unmapped")
+            .map(|f| f.line)
+            .collect();
+        assert_eq!(unmapped, vec![4], "{found:?}");
+        assert!(!checks(&found).contains(&"surface-unknown"), "{found:?}");
     }
 
     #[test]
