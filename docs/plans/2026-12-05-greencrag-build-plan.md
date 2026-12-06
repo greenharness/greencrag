@@ -156,4 +156,13 @@ Taken before building P4, where t15 left the shape open; the conformance test st
   - `check -C relais` → `ok` → `ok`, exit 0.
   - `--surfaces` the old list → the 16 infra keys only → 16 `surface-unmapped`, the same 16 keys, exit 1.
   - `--surfaces` the old list with its `cli:` keys regenerated at the pin (`surfaces-pin-cli.txt`) → the drift plus the 16 infra keys → 22 findings: `surface-unknown` `cli:relais programme adopt` at `work-programme-tickets.md:46`, `surface-unmapped` for `programme launch`, `launches`, `wait`, `watch`, `capacity`, and the 16 infra keys. The lint finds the real drift; the infra keys are the open question.
+- Round 3, same pins, after the P6 decisions below, against `surfaces-pin.txt`: `cli:` keys from `surfaces_cli.py`, `tool:`/`slash:`/`plugin:` from `register.ts`, `hook:` from `install/settings.rs`, all at the pin; `spec:` keys kept from the old list (they ask no Scenario); 24 keys map-O routes to `infra…`/`unmapped…` carry that label. 138 keys.
+  - `check -C relais` → `ok` → `ok`, exit 0.
+  - `check -C relais --surfaces surfaces-pin.txt` → exactly the drift since `a3ac8d277` → 7 findings, exit 1: `surface-unknown` `cli:relais programme adopt` (`work-programme-tickets.md:46`, removed in relais `53f40ce43`); `surface-unmapped` `cli:relais programme launch`, `launches`, `wait`, `watch`, `capacity`, and `plugin:classic.UserPromptSubmit` (added in relais `63b9b2491`). Both commits descend from `a3ac8d277`. `--json` agrees, exit 1.
+  - **P6 passes.** Measures: false positives 0 of 7; unexpected findings 0. The 7 are relais's to fix in `features/` (a follow-up there), not greencrag's.
+
+## P6 decisions
+Taken 2026-12-06 by the person, after round 1.
+1. A surface no feature owns is marked in the surface list, not in `features/`: a key may be followed by ` | <label>`, and a label starting with `infra` or `unmapped` (the t04 map labels) asks no Scenario. The key stays known, so a Scenario named by it is not `surface-unknown`. `spec:` keys ask no Scenario either (as `mapcheck.py`).
+2. P6's criterion is restated: `check` on the pinned relais is `ok`, and `check --surfaces <a list regenerated at the pin>` gives exactly the drift since the old list. The old `a3ac8d277` list cannot show drift: relais `features/` was converted from map-O, which was built on it. The phase text above is left as reviewed.
 
