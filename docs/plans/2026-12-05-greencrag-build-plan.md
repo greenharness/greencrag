@@ -152,4 +152,8 @@ Taken before building P4, where t15 left the shape open; the conformance test st
   - 16 are live surfaces map-O routes to `infra:` (14 `cli:relais native …`, `cli:relais coordinator daemon`, 2 `hook:relais hook …`). The t03 format has no C lines, so greencrag cannot know a key is infra.
 - Why the expectation was wrong: relais `features/` came from map-O, which was built on this same list, so checking against it shows only format gaps, never drift. The real drift at the pin (`surfaces_cli.py` run on it): `cli:relais programme adopt` is gone (removed in relais `53f40ce43`) but still has a Scenario (`features/work-programme-tickets.md:46`); `programme capacity`, `launch`, `launches`, `wait` and `watch` are new and have none. The tool/plugin/hook/slash keys have not been regenerated.
 - Measures: false positives 47 of 47, above the 1-in-4 hold line; unexpected findings 47, not 0.
+- Round 2, same pins, with the fix on `feat/prove` (`surface-unmapped` reads only surface kinds; test `surface_list_asks_no_scenario_of_a_spec_key`):
+  - `check -C relais` → `ok` → `ok`, exit 0.
+  - `--surfaces` the old list → the 16 infra keys only → 16 `surface-unmapped`, the same 16 keys, exit 1.
+  - `--surfaces` the old list with its `cli:` keys regenerated at the pin (`surfaces-pin-cli.txt`) → the drift plus the 16 infra keys → 22 findings: `surface-unknown` `cli:relais programme adopt` at `work-programme-tickets.md:46`, `surface-unmapped` for `programme launch`, `launches`, `wait`, `watch`, `capacity`, and the 16 infra keys. The lint finds the real drift; the infra keys are the open question.
 
