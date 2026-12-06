@@ -35,16 +35,16 @@ pub(crate) fn read_surfaces(file: &str, text: &str) -> Surfaces {
         .lines()
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty() && !l.starts_with('#'))
-        .map(|(i, l)| {
-            let (key, label) = match l.split_once(" | ") {
-                Some((k, rest)) => (k, Some(rest.trim())),
-                None => (l, None),
+        .map(|(index, text)| {
+            let (key, label) = match text.split_once(" | ") {
+                Some((key, rest)) => (key, Some(rest.trim())),
+                None => (text, None),
             };
             SurfaceKey {
                 key: key.trim().to_string(),
-                line: i + 1,
+                line: index + 1,
                 unowned: label
-                    .filter(|x| x.starts_with("infra") || x.starts_with("unmapped"))
+                    .filter(|label| label.starts_with("infra") || label.starts_with("unmapped"))
                     .map(str::to_string),
             }
         })
@@ -397,7 +397,7 @@ fn surface_names(features: &[Feature]) -> Vec<Finding> {
 /// unowned ones (`| infra`) need no Scenario, as in `mapcheck.py`.
 fn surface_list(features: &[Feature], s: &Surfaces) -> Vec<Finding> {
     let mut out = Vec::new();
-    let known: BTreeSet<&str> = s.keys.iter().map(|k| k.key.as_str()).collect();
+    let known: BTreeSet<&str> = s.keys.iter().map(|entry| entry.key.as_str()).collect();
     let named: BTreeSet<&str> = features
         .iter()
         .flat_map(|f| f.scenarios.iter().map(|x| x.text.as_str()))
@@ -405,15 +405,15 @@ fn surface_list(features: &[Feature], s: &Surfaces) -> Vec<Finding> {
     let owned = s
         .keys
         .iter()
-        .filter(|k| is_surface(&k.key) && k.unowned.is_none());
-    for SurfaceKey { key: k, line, .. } in owned {
-        if !named.contains(k.as_str()) {
+        .filter(|entry| is_surface(&entry.key) && entry.unowned.is_none());
+    for SurfaceKey { key, line, .. } in owned {
+        if !named.contains(key.as_str()) {
             out.push(Finding::new(
                 &s.file,
                 *line,
                 Severity::Error,
                 "surface-unmapped",
-                format!("surface `{k}` has no Scenario named by it in any feature"),
+                format!("surface `{key}` has no Scenario named by it in any feature"),
             ));
         }
     }
