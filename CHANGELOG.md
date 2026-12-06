@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.0
 
 - Scaffold: command line, exit codes, release pipeline.
 - `check`: lints `features/*.md` (format, `code` globs and overlap, derived `depends_on`, `governed_by` through greentopo, surface Scenarios); `--json`, `-q`, `--surfaces`, `--no-governed-by`.
