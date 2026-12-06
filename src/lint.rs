@@ -9,20 +9,59 @@ use greentopo_core::glob;
 use crate::adr::{self, Lookup};
 use crate::format::{Feature, Finding, Severity};
 
-/// A surface key (`cli:relais doctor`) with the line of the list it came from.
+/// A surface list: its file name and its keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Surfaces {
     pub(crate) file: String,
-    pub(crate) keys: Vec<(String, usize)>,
+    pub(crate) keys: Vec<SurfaceKey>,
 }
 
-/// Parse a surface list: one key per line, `#` comments and blank lines skipped.
+/// One line of a surface list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SurfaceKey {
+    /// `cli:relais doctor`.
+    pub(crate) key: String,
+    pub(crate) line: usize,
+    pub(crate) owner: Owner,
+}
+
+/// Whether a feature owns a surface key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// A feature owns it: it needs a Scenario named by it.
+    Feature,
+    /// No feature owns it (its `infra…` or `unmapped…` label, kept for
+    /// reading the list): it needs no Scenario.
+    Nobody(String),
+}
+
+/// Parse a surface list: one key per line, `#` comments and blank lines
+/// skipped. A key may be followed by ` | <label>`, the separator written
+/// exactly so (keys hold a bare `|`: `plugin:tool.check Write|Edit`). A label
+/// starting with `infra` or `unmapped` marks a surface no feature owns, as
+/// the t04 maps do; any other label is ignored.
 pub(crate) fn read_surfaces(file: &str, text: &str) -> Surfaces {
     let keys = text
         .lines()
         .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty() && !l.starts_with('#'))
-        .map(|(i, l)| (l.trim().to_string(), i + 1))
+        .filter(|(_, raw)| !raw.trim().is_empty() && !raw.trim_start().starts_with('#'))
+        .map(|(index, raw)| {
+            let (key, label) = match raw.split_once(" | ") {
+                Some((key, rest)) => (key, Some(rest.trim())),
+                None => (raw, None),
+            };
+            let owner = match label {
+                Some(label) if label.starts_with("infra") || label.starts_with("unmapped") => {
+                    Owner::Nobody(label.to_string())
+                }
+                _ => Owner::Feature,
+            };
+            SurfaceKey {
+                key: key.trim().to_string(),
+                line: index + 1,
+                owner,
+            }
+        })
         .collect();
     Surfaces {
         file: file.to_string(),
@@ -367,23 +406,29 @@ fn surface_names(features: &[Feature]) -> Vec<Finding> {
     out
 }
 
-/// Against a surface list: every key has a Scenario, every surface Scenario
-/// is a key.
+/// Against a surface list: every owned key has a Scenario, every surface
+/// Scenario is a key. `spec:` keys (doc headings) and unowned ones
+/// (`| infra`) need no Scenario, as in `mapcheck.py`; a mistyped kind
+/// (`clli:x`) still does, so the typo shows.
 fn surface_list(features: &[Feature], s: &Surfaces) -> Vec<Finding> {
     let mut out = Vec::new();
-    let known: BTreeSet<&str> = s.keys.iter().map(|(k, _)| k.as_str()).collect();
+    let known: BTreeSet<&str> = s.keys.iter().map(|entry| entry.key.as_str()).collect();
     let named: BTreeSet<&str> = features
         .iter()
         .flat_map(|f| f.scenarios.iter().map(|x| x.text.as_str()))
         .collect();
-    for (k, line) in &s.keys {
-        if !named.contains(k.as_str()) {
+    let owned = s
+        .keys
+        .iter()
+        .filter(|entry| !entry.key.starts_with("spec:") && entry.owner == Owner::Feature);
+    for SurfaceKey { key, line, .. } in owned {
+        if !named.contains(key.as_str()) {
             out.push(Finding::new(
                 &s.file,
                 *line,
                 Severity::Error,
                 "surface-unmapped",
-                format!("surface `{k}` has no Scenario named by it in any feature"),
+                format!("surface `{key}` has no Scenario named by it in any feature"),
             ));
         }
     }
@@ -582,6 +627,68 @@ mod tests {
             .find(|f| f.check == "surface-unmapped")
             .unwrap();
         assert_eq!((um.file.as_str(), um.line), ("surfaces.txt", 3));
+    }
+
+    #[test]
+    fn surface_list_asks_no_scenario_of_a_spec_key() {
+        let fs = files(&["a"]);
+        let list = read_surfaces("surfaces.txt", "cli:x\nspec:§1 Purpose\n");
+        let a = feat("alpha", "a", "-", "cli:x");
+        let cx = Context {
+            files: &fs,
+            surfaces: Some(&list),
+            adr: None,
+        };
+        let (found, _) = run(&[a], cx);
+        assert!(!checks(&found).contains(&"surface-unmapped"), "{found:?}");
+    }
+
+    #[test]
+    fn surface_list_asks_no_scenario_of_an_unowned_key() {
+        let fs = files(&["a"]);
+        let text = "cli:x\ncli:y | infra:alpha\ncli:z | unmapped: outline only\n\
+                    cli:w | alpha\n  # indented comment\nplugin:tool.check Write|Edit\n\
+                    cli:v |infra\nclli:typo\n";
+        let list = read_surfaces("surfaces.txt", text);
+        let parsed: Vec<(&str, usize, &Owner)> = list
+            .keys
+            .iter()
+            .map(|entry| (entry.key.as_str(), entry.line, &entry.owner))
+            .collect();
+        let nobody = |label: &str| Owner::Nobody(label.to_string());
+        assert_eq!(
+            parsed,
+            vec![
+                ("cli:x", 1, &Owner::Feature),
+                ("cli:y", 2, &nobody("infra:alpha")),
+                ("cli:z", 3, &nobody("unmapped: outline only")),
+                // any other label is ignored
+                ("cli:w", 4, &Owner::Feature),
+                // a bare `|` belongs to the key
+                ("plugin:tool.check Write|Edit", 6, &Owner::Feature),
+                // the separator is exactly ` | `
+                ("cli:v |infra", 7, &Owner::Feature),
+                ("clli:typo", 8, &Owner::Feature),
+            ]
+        );
+        // A Scenario named by an unowned key is still a known surface.
+        let a = feat("alpha", "a", "-", "cli:x");
+        let b = feat("beta", "a", "-", "cli:y");
+        let c = feat("gamma", "a", "-", "plugin:tool.check Write|Edit");
+        let cx = Context {
+            files: &fs,
+            surfaces: Some(&list),
+            adr: None,
+        };
+        let (found, _) = run(&[a, b, c], cx);
+        let unmapped: Vec<usize> = found
+            .iter()
+            .filter(|f| f.check == "surface-unmapped")
+            .map(|f| f.line)
+            .collect();
+        // `cli:w`, the mis-separated `cli:v |infra` and the mistyped kind
+        assert_eq!(unmapped, vec![4, 7, 8], "{found:?}");
+        assert!(!checks(&found).contains(&"surface-unknown"), "{found:?}");
     }
 
     #[test]

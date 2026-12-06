@@ -1,0 +1,140 @@
+# relais 81714901f: cli keys from surfaces_cli.py, tool/slash/plugin from register.ts, hook from install/settings.rs; spec keys kept from a3ac8d277
+# a key map-O routes to infra or unmapped carries that label after ' | '
+tool:run
+tool:onboard
+tool:trust
+tool:trust_holdouts
+tool:replay
+tool:status
+tool:cancel
+tool:decide
+tool:feedback
+slash:/relais-status
+slash:/relais-routing
+slash:/relais-learning
+slash:/relais-flag
+hook:relais hook PreToolUse
+hook:relais hook PostToolUse
+hook:relais hook PostToolUseFailure | infra:admit-agents-under-limits
+hook:relais hook SubagentStart | infra:admit-agents-under-limits
+hook:relais hook SubagentStop
+hook:relais hook SessionStart
+hook:relais hook SessionEnd
+spec:§1 Purpose | unmapped:outline only
+spec:§2 Responsibilities | unmapped:outline only
+spec:§3 User experience and integration modes
+spec:§4 Task contract
+spec:§5 Configuration and authority
+spec:§6 Routing algorithm
+spec:§7 Context package
+spec:§8 Execution and workspace handling
+spec:§9 Attempt lifecycle and escalation
+spec:§10 Verification and acceptance
+spec:§11 Cost and resource accounting
+spec:§12 Persistence and crash recovery
+spec:§13 Implementation outline | unmapped:outline only
+spec:§14 Release acceptance | unmapped:acceptance criteria only
+spec:§15 Source and compatibility notes | unmapped:cites sources only
+spec:§16 Native Rust learning, informed by RouteLLM
+spec:§17 Owned dataset, training and promotion
+spec:§18 Reusable context and verification evidence
+spec:§19 Bounded decomposition and recovery
+spec:§20 Execution backends and final outcome feedback
+spec:§21 Additional final-product acceptance criteria | unmapped:acceptance criteria only
+spec:§22 RouteLLM implementation references | unmapped:cites references only
+spec:§23 Multiple Claude Code sessions and nested agents
+spec:§24 Task replay
+spec:§25 Recipe comparison
+spec:§26 Recipe inspection
+spec:§27 Recipe promotion and rollback
+spec:§28 Live trial assignment
+spec:§29 The protocol channel and the run's events
+spec:§30 Session routing
+spec:§31 Programmes
+plugin:session.start
+plugin:session.end
+plugin:classic.SessionStart
+plugin:tool.check Write|Edit|MultiEdit|NotebookEdit|Bash
+plugin:tool.call Bash|edit tools
+plugin:tool.call any tool
+plugin:tool.call SendMessage|TaskStop
+plugin:process.spawn
+plugin:agent.spawn
+plugin:agent.offer
+plugin:turn.step
+plugin:turn.complete
+plugin:prompt.submit
+plugin:prompt.compose
+plugin:ui.render Pane
+cli:relais doctor
+cli:relais init
+cli:relais quiet watch
+cli:relais trust show
+cli:relais trust grant
+cli:relais trust holdouts
+cli:relais plan
+cli:relais run
+cli:relais native decide-nonce | infra:run-a-task-verified
+cli:relais native hello | infra:dispatch-run-agents
+cli:relais native bound | infra:dispatch-run-agents
+cli:relais native stopped | infra:dispatch-run-agents
+cli:relais native usage | infra:dispatch-run-agents
+cli:relais native cancel | infra:run-a-task-verified
+cli:relais native status | infra:watch-a-run
+cli:relais native contract | infra:run-a-task-verified
+cli:relais native router-state | infra:route-session-model
+cli:relais native gate-stamp | infra:route-session-model
+cli:relais native router-observe | infra:route-session-model
+cli:relais native review-outcome
+cli:relais native router-envelope | infra:route-session-model
+cli:relais native learning-envelope | infra:learn-routing-from-history
+cli:relais status
+cli:relais explain
+cli:relais resume
+cli:relais report
+cli:relais report runs
+cli:relais counter
+cli:relais usage import
+cli:relais dataset build
+cli:relais dataset replay
+cli:relais dataset export-tasks
+cli:relais dataset import-task-types
+cli:relais dataset seed
+cli:relais dataset judge-trial
+cli:relais recipe list
+cli:relais recipe show
+cli:relais recipe diff
+cli:relais recipe evaluate
+cli:relais recipe promote
+cli:relais recipe rollback
+cli:relais train
+cli:relais evaluate
+cli:relais promote
+cli:relais learn cycle
+cli:relais learn last
+cli:relais router export-classifier
+cli:relais rollback
+cli:relais feedback
+cli:relais install
+cli:relais uninstall
+cli:relais coordinator daemon | infra:admit-agents-under-limits
+cli:relais coordinator status
+cli:relais coordinator cancel
+cli:relais coordinator stop
+cli:relais decide
+cli:relais evidence attach
+cli:relais programme list
+cli:relais programme frontier
+cli:relais programme show
+cli:relais programme check
+cli:relais programme claim
+cli:relais programme launch
+cli:relais programme launches
+cli:relais programme wait
+cli:relais programme watch
+cli:relais programme capacity
+cli:relais programme release
+cli:relais programme session
+cli:relais programme next
+cli:relais hook
+plugin:classic.UserPromptSubmit

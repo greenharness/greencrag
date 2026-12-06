@@ -117,6 +117,10 @@ See Scope / out of scope above.
 - P4 lang:rust: approve-with-changes, then Delta approve; pure `answer_for`/`answer_show`, typed `QueryError`, `PathSource`, `Command` enum, refused flag values, `lint::matches`, `Usable` fixed.
 - P4 unix: approve-with-changes, Delta approve-with-changes, Delta 2 approve; exit-4 notes fixed; `deliberate:` `TERM=dumb`/`--no-color`, lone `-`, `--surfaces -` (P3's reviewed choices).
 - P4 platform: approve (round 1); `deliberate:` the 300 s `cargo test` limit in `relais.toml` (a warm run takes 3.7 s).
+- P6 implementation-review: approve-with-changes, then Delta approve; help and README labels fixed; `deliberate:` "as in `mapcheck.py`" kept (the typo clause states the difference); 60k+34k tokens.
+- P6 backend: approve-with-changes, then Delta approve; `spec:`-only exemption, indented `#`, tests fixed; `deliberate:` strict ` | ` (relais keys hold a bare `|`), other labels ignored silently (the key is still asked a Scenario).
+- P6 lang:rust: approve-with-changes, then Delta approve; `Owner` enum, `raw` name, whole-list assert fixed. P6 unix: approve-with-changes, then Delta approve; filter, help fixed.
+- P6 platform: approve (round 1; no platform files in the change). Round 3 was re-run on `e9d069f`'s code: same 7 findings.
 
 ## P4 decisions
 Taken before building P4, where t15 left the shape open; the conformance test states each.
@@ -143,4 +147,26 @@ Taken before building P4, where t15 left the shape open; the conformance test st
   - `for … --json | head -c1` → 141 expected by the plan → a real `head` gives 0: the 1 KB answer fits the pipe buffer before `head` closes. The test `for` into a pipe whose read end is closed before spawn gives 141, which is the deterministic form.
 - Tests added: `tests/conformance.rs` (every t15 field typed on the 16 fixtures, scenario ids prefixed and unique, both snapshots, `skipped`, derived `depends_on`, slug repeats, exit 4 and its notes, usage errors, `--stdin` and `-z`, 141), `tests/cli.rs` (absolute and `./` paths, `-C` without a value), unit tests of `answer_for`, `answer_show`, `lint::matches` and the slug.
 - Not run: the workflows on GitHub; greenbelay and greenlift do not read `for/1` or `show/1` yet.
+
+## P6 record
+- Phase P6 built on `feat/prove`; P5 is open, so `status` stays `active`. Run 2026-12-06, round 1: **fails as written, so P5 is held.** Pins: greencrag `2c22d00` (release build from `git archive`), relais `81714901f` (whole tree from `git archive`; `features/` last changed `8b2cea77e`), surface list `decisions:docs/programmes/feature-map/t04-evidence/surfaces.txt` (relais `a3ac8d277`, 133 keys). Raw output: `attestations/greencrag-p6-2026-12-06`.
+- `check -C relais` → `ok` expected → `ok`, exit 0. (On `features/` alone, without the code tree, it gives 205 `code-glob-empty`: the check needs the whole tree.)
+- `check -C relais --surfaces surfaces.txt` → only stale-list findings expected → 47 `surface-unmapped`, 0 `surface-unknown`, 0 others, exit 1. **None of the 47 comes from staleness.** Against map-O (the round-8 map relais `features/` was converted from):
+  - 31 are `spec:` keys. `mapcheck.py` asks a Scenario only of `cli:`/`tool:`/`slash:`/`hook:`/`plugin:` keys, so `surface_list` reporting `spec:` keys is a greencrag defect: the `surface-unknown` loop filters by `is_surface`, the `surface-unmapped` loop does not.
+  - 16 are live surfaces map-O routes to `infra:` (14 `cli:relais native …`, `cli:relais coordinator daemon`, 2 `hook:relais hook …`). The t03 format has no C lines, so greencrag cannot know a key is infra.
+- Why the expectation was wrong: relais `features/` came from map-O, which was built on this same list, so checking against it shows only format gaps, never drift. The real drift at the pin (`surfaces_cli.py` run on it): `cli:relais programme adopt` is gone (removed in relais `53f40ce43`) but still has a Scenario (`features/work-programme-tickets.md:46`); `programme capacity`, `launch`, `launches`, `wait` and `watch` are new and have none. The tool/plugin/hook/slash keys have not been regenerated.
+- Measures: false positives 47 of 47, above the 1-in-4 hold line; unexpected findings 47, not 0.
+- Round 2, same pins, with the fix on `feat/prove` (`surface-unmapped` reads only surface kinds; test `surface_list_asks_no_scenario_of_a_spec_key`):
+  - `check -C relais` → `ok` → `ok`, exit 0.
+  - `--surfaces` the old list → the 16 infra keys only → 16 `surface-unmapped`, the same 16 keys, exit 1.
+  - `--surfaces` the old list with its `cli:` keys regenerated at the pin (`surfaces-pin-cli.txt`) → the drift plus the 16 infra keys → 22 findings: `surface-unknown` `cli:relais programme adopt` at `work-programme-tickets.md:46`, `surface-unmapped` for `programme launch`, `launches`, `wait`, `watch`, `capacity`, and the 16 infra keys. The lint finds the real drift; the infra keys are the open question.
+- Round 3, same pins, after the P6 decisions below, against `surfaces-pin.txt` (kept beside this plan as `2026-12-05-greencrag-build-plan.p6-surfaces.txt`; re-run on the review-fix build, same 7 findings): `cli:` keys from `surfaces_cli.py`, `tool:`/`slash:`/`plugin:` from `register.ts`, `hook:` from `install/settings.rs`, all at the pin; `spec:` keys kept from the old list (they ask no Scenario); 24 keys map-O routes to `infra…`/`unmapped…` carry that label. 138 keys.
+  - `check -C relais` → `ok` → `ok`, exit 0.
+  - `check -C relais --surfaces surfaces-pin.txt` → exactly the drift since `a3ac8d277` → 7 findings, exit 1: `surface-unknown` `cli:relais programme adopt` (`work-programme-tickets.md:46`, removed in relais `53f40ce43`); `surface-unmapped` `cli:relais programme launch`, `launches`, `wait`, `watch`, `capacity`, and `plugin:classic.UserPromptSubmit` (added in relais `63b9b2491`). Both commits descend from `a3ac8d277`. `--json` agrees, exit 1.
+  - **P6 passes.** Measures: false positives 0 of 7; unexpected findings 0. The 7 are relais's to fix in `features/` (a follow-up there), not greencrag's.
+
+## P6 decisions
+Taken 2026-12-06 by the person, after round 1.
+1. A surface no feature owns is marked in the surface list, not in `features/`: a key may be followed by ` | <label>`, and a label starting with `infra` or `unmapped` (the t04 map labels) asks no Scenario. The key stays known, so a Scenario named by it is not `surface-unknown`. `spec:` keys ask no Scenario either (as `mapcheck.py`).
+2. P6's criterion is restated: `check` on the pinned relais is `ok`, and `check --surfaces <a list regenerated at the pin>` gives exactly the drift since the old list. The old `a3ac8d277` list cannot show drift: relais `features/` was converted from map-O, which was built on it. The phase text above is left as reviewed.
 
