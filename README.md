@@ -3,8 +3,7 @@
 Lint and query a repository's `features/*.md` feature map (ADR-0093,
 `harness.feature-map`).
 
-Status: `check` works. `for <path>...` and `show <id>` are stubs that print
-`not implemented yet` on stderr and exit 2 until the queries land.
+Status: `check`, `for` and `show` work.
 
 ```
 greencrag check            lint features/*.md
@@ -41,15 +40,34 @@ exit 3. `--no-governed-by` skips the lookup.
 named by it, and every surface Scenario must be a key. Without the file, only
 duplicate surface Scenarios are reported.
 
+## for and show
+
+`greencrag for [-C <dir>] [--json] [--stdin [-z]] [--] <path>...` names the
+features that own the paths, sorted by `id`; a path no feature owns is listed
+as unmatched, and no match at all is exit 0 with nothing on stdout (`features`
+empty under `--json`). Paths are compared as strings, so a deleted file still
+maps. `--stdin` reads one path per line (empty lines ignored), `-z` with it
+reads NUL-separated paths; `--stdin` takes no path operands, `-z` needs
+`--stdin`. `--json` prints one `greencrag.for/1` document.
+
+`greencrag show [-C <dir>] [--json] <id>` prints one feature in full: title,
+file, `code`, `governed_by`, derived `depends_on`, Scenarios, Rules and Notes.
+`--json` prints one `greencrag.show/1` document. An unknown id, or a
+repository with no `features/`, is exit 4 with nothing on stdout.
+
+A feature file with no valid `id` is skipped, and of two files with one `id`
+the first in name order wins; both are said on stderr. The answer is built
+whole before the first write, so an error leaves stdout empty.
+
 ## Exit codes
 
 | code | meaning |
 |---|---|
 | 0 | clean: no findings, or the answer was printed |
 | 1 | error findings were reported (`check`); warnings and info alone exit 0 |
-| 2 | usage error (also: a command not implemented yet) |
+| 2 | usage error |
 | 3 | repository unreadable, or output could not be written |
-| 4 | unknown id (`for`, `show`) |
+| 4 | unknown id (`show`) |
 | 130 | interrupted (SIGINT) |
 | 141 | the reader of stdout went away (SIGPIPE) |
 

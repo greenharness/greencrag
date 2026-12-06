@@ -102,7 +102,7 @@ fn has_wildcard(g: &str) -> bool {
 
 /// The files a `code` glob covers: a file it matches, or a directory it names
 /// (with a trailing `/` or not) and everything below it.
-fn expand<'a>(g: &str, files: &'a [String]) -> BTreeSet<&'a str> {
+pub(crate) fn expand<'a>(g: &str, files: &'a [String]) -> BTreeSet<&'a str> {
     let g = g.trim_end_matches('/');
     files
         .iter()

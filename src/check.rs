@@ -100,10 +100,21 @@ fn walk(root: &Path, dir: &Path) -> Result<Vec<String>, Unreadable> {
     Ok(found)
 }
 
-/// Run the check.
-pub(crate) fn run(opts: &Options, colour: Colour) -> Result<Report, Unreadable> {
-    let root = match &opts.root {
-        Some(r) => r.clone(),
+/// What the `features/` directory held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Loaded {
+    pub(crate) root: PathBuf,
+    /// `None` when the repository has no `features/` directory.
+    pub(crate) features: Option<Vec<Feature>>,
+    /// The per-file findings of reading them.
+    pub(crate) findings: Vec<Finding>,
+}
+
+/// The one loader of `check`, `for` and `show`: the root (the working
+/// directory unless given), then every `features/*.md` in name order.
+pub(crate) fn load(root: Option<&Path>) -> Result<Loaded, Unreadable> {
+    let root = match root {
+        Some(r) => r.to_path_buf(),
         None => {
             std::env::current_dir().map_err(|e| Unreadable(format!("no working directory: {e}")))?
         }
@@ -116,14 +127,11 @@ pub(crate) fn run(opts: &Options, colour: Colour) -> Result<Report, Unreadable> 
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let governed = if opts.no_governed_by {
-                GovernedBy::Skipped
-            } else {
-                GovernedBy::Checked
-            };
-            let mut report = render(&[], &governed, opts, colour);
-            report.stderr = Some("no features/ directory: nothing to check".to_string());
-            return Ok(report);
+            return Ok(Loaded {
+                root,
+                features: None,
+                findings: Vec::new(),
+            });
         }
         Err(e) => return Err(unreadable("the features directory", &dir, &e)),
     };
@@ -171,6 +179,30 @@ pub(crate) fn run(opts: &Options, colour: Colour) -> Result<Report, Unreadable> 
             )),
         }
     }
+    Ok(Loaded {
+        root,
+        features: Some(features),
+        findings,
+    })
+}
+
+/// Run the check.
+pub(crate) fn run(opts: &Options, colour: Colour) -> Result<Report, Unreadable> {
+    let Loaded {
+        root,
+        features,
+        mut findings,
+    } = load(opts.root.as_deref())?;
+    let Some(features) = features else {
+        let governed = if opts.no_governed_by {
+            GovernedBy::Skipped
+        } else {
+            GovernedBy::Checked
+        };
+        let mut report = render(&[], &governed, opts, colour);
+        report.stderr = Some("no features/ directory: nothing to check".to_string());
+        return Ok(report);
+    };
 
     let surfaces = match &opts.surfaces {
         Some(p) => {

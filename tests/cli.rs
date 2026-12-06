@@ -73,19 +73,10 @@ fn short_and_long_version() {
 #[test]
 fn help_after_double_dash_is_an_operand() {
     let output = run(&["for", "--", "--help"]);
-    assert_eq!(output.status.code(), Some(2));
+    // `--help` is a path here: the crate root has no `features/`, so the
+    // answer is empty and the exit is 0.
+    assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
-    assert!(stderr_of(&output).contains("not implemented yet"));
-}
-
-#[test]
-fn stubs_exit_2_with_nothing_on_stdout() {
-    for command in ["for", "show"] {
-        let output = run(&[command]);
-        assert_eq!(output.status.code(), Some(2), "{command}");
-        assert!(output.stdout.is_empty(), "{command}");
-        assert!(stderr_of(&output).contains("not implemented yet"));
-    }
 }
 
 #[test]

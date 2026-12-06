@@ -66,6 +66,8 @@ pub(crate) fn printable(s: &str) -> String {
 /// One `code:` entry: a glob, optionally narrowed to a symbol (`path:symbol`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CodeEntry {
+    /// The entry as written, trailing `/` and `:symbol` kept.
+    pub(crate) raw: String,
     pub(crate) glob: String,
     pub(crate) symbol: Option<String>,
     pub(crate) line: usize,
@@ -76,6 +78,16 @@ pub(crate) struct CodeEntry {
 pub(crate) struct Spanned {
     pub(crate) text: String,
     pub(crate) line: usize,
+}
+
+/// One `### ` Scenario: its name and heading line, and the text after the
+/// bold `**Trigger.**` and `**Outcome.**` labels (empty when missing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Scenario {
+    pub(crate) text: String,
+    pub(crate) line: usize,
+    pub(crate) trigger: String,
+    pub(crate) outcome: String,
 }
 
 /// One line of the Notes `After, per Scenario` list.
@@ -96,9 +108,14 @@ pub(crate) struct Feature {
     pub(crate) id: Option<Spanned>,
     pub(crate) code: Vec<CodeEntry>,
     pub(crate) governed_by: Vec<Spanned>,
-    /// Scenario names with their heading line.
-    pub(crate) scenarios: Vec<Spanned>,
+    /// The first `# ` heading; empty when the file has none.
+    pub(crate) title: String,
+    pub(crate) scenarios: Vec<Scenario>,
+    /// The text of each Rules bullet, in file order.
+    pub(crate) rules: Vec<String>,
     pub(crate) after: Vec<After>,
+    /// The Notes prose, one `\n` per line, without the `After` list. Untrimmed.
+    pub(crate) notes: String,
 }
 
 const KEYS: [&str; 3] = ["id", "code", "governed_by"];
@@ -133,8 +150,8 @@ enum Section {
 struct Open {
     name: String,
     line: usize,
-    trigger: bool,
-    outcome: bool,
+    trigger: String,
+    outcome: String,
 }
 
 /// One file being read: the feature so far, the findings so far, and the
@@ -357,6 +374,7 @@ impl Reader<'_> {
                     format!("`{raw}`: {why}"),
                 )),
                 None => self.f.code.push(CodeEntry {
+                    raw: raw.to_string(),
                     glob: glob_text.to_string(),
                     symbol: symbol.map(|s| s.trim().to_string()),
                     line,
@@ -367,8 +385,8 @@ impl Reader<'_> {
 
     fn close(&mut self) {
         let Some(o) = self.open.take() else { return };
-        for (found, label) in [(o.trigger, "**Trigger.**"), (o.outcome, "**Outcome.**")] {
-            if !found {
+        for (found, label) in [(&o.trigger, "**Trigger.**"), (&o.outcome, "**Outcome.**")] {
+            if found.is_empty() {
                 self.out.push(Finding::new(
                     self.file,
                     o.line,
@@ -378,9 +396,11 @@ impl Reader<'_> {
                 ));
             }
         }
-        self.f.scenarios.push(Spanned {
+        self.f.scenarios.push(Scenario {
             text: o.name,
             line: o.line,
+            trigger: o.trigger,
+            outcome: o.outcome,
         });
     }
 
@@ -405,6 +425,9 @@ impl Reader<'_> {
             }
             if let Some(title) = line.strip_prefix("# ") {
                 titles += 1;
+                if titles == 1 {
+                    self.f.title = title.trim().to_string();
+                }
                 if titles == 2 {
                     self.out.push(Finding::new(
                         self.file,
@@ -464,24 +487,25 @@ impl Reader<'_> {
                 self.open = Some(Open {
                     name: name.trim().to_string(),
                     line: n,
-                    trigger: false,
-                    outcome: false,
+                    trigger: String::new(),
+                    outcome: String::new(),
                 });
             } else {
                 match section {
                     Section::Scenarios => {
                         if let Some(o) = self.open.as_mut() {
                             if let Some(rest) = line.strip_prefix("**Trigger.**") {
-                                o.trigger = !rest.trim().is_empty();
+                                o.trigger = rest.trim().to_string();
                             } else if let Some(rest) = line.strip_prefix("**Outcome.**") {
-                                o.outcome = !rest.trim().is_empty();
+                                o.outcome = rest.trim().to_string();
                             }
                         }
                     }
                     Section::Rules => {
                         let bullet = line.strip_prefix("- ").or_else(|| line.strip_prefix("* "));
-                        if bullet.is_some_and(|b| !b.trim().is_empty()) {
+                        if let Some(text) = bullet.map(str::trim).filter(|b| !b.is_empty()) {
                             rules += 1;
+                            self.f.rules.push(text.to_string());
                         }
                     }
                     Section::Notes => self.notes(line, n),
@@ -543,6 +567,11 @@ impl Reader<'_> {
         }
     }
 
+    fn prose(&mut self, line: &str) {
+        self.f.notes.push_str(line);
+        self.f.notes.push('\n');
+    }
+
     /// One Notes line: the `After, per Scenario` list is `- \`name\`: id, id` or
     /// `- \`name\`: -`. Anything else in Notes is prose and never checked.
     fn notes(&mut self, line: &str, n: usize) {
@@ -552,6 +581,7 @@ impl Reader<'_> {
             return;
         }
         if !self.in_after {
+            self.prose(line);
             return;
         }
         if line.trim().is_empty() {
@@ -559,6 +589,7 @@ impl Reader<'_> {
         }
         let Some(rest) = line.strip_prefix("- ") else {
             self.in_after = false;
+            self.prose(line);
             return;
         };
         let parsed = rest

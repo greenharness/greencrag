@@ -1,0 +1,1 @@
+{"schema":"greencrag.for/1","paths":["crates/relais/src/runner/engine.rs"],"matched_total":1,"features":[{"id":"run-a-task-verified","title":"Run a task in its own workspace and accept it only when the checks pass","file":"features/run-a-task-verified.md","matched_code":["crates/relais/src/runner/engine.rs"]}],"unmatched_paths":[]}
