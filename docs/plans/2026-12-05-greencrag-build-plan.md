@@ -112,6 +112,11 @@ See Scope / out of scope above.
 - P3 lang:rust: approve-with-changes, then Delta approve-with-changes, then Delta 2 approve; `unwrap_or`, pipe drain, stub tests fixed; `deliberate:` `Unreadable(String)` (one consumer prints a line) and `check: &'static str` (the id is the `--json` contract).
 - P3 unix: approve-with-changes, then Delta approve-with-changes; short-option bundling and `--json=false` fixed, no-`features/` is exit 0; `deliberate:` `TERM=dumb`/`--no-color` (the plan fixes `NO_COLOR` as the only variable), `--surfaces -`, full help after a usage error (P2's reviewed behaviour).
 - P3 platform: approve (round 1; no platform files in the change).
+- P4 implementation-review: round 1 approve-with-changes, Delta approve-with-changes, Delta 2 approve-with-changes; bool flags, `f` names, P4 record, `skipped` in the decisions, exit-4 notes fixed; `deliberate:` `relais.toml` kept as onboarded (trust grant), the stderr order on exit 4 asserted by the recorded run, not the test; 95k+92k+62k tokens.
+- P4 backend: approve-with-changes, then Delta approve; `skipped` in both answers, holds-until ceiling, root canonicalised once, absolute and `./` CLI test fixed.
+- P4 lang:rust: approve-with-changes, then Delta approve; pure `answer_for`/`answer_show`, typed `QueryError`, `PathSource`, `Command` enum, refused flag values, `lint::matches`, `Usable` fixed.
+- P4 unix: approve-with-changes, Delta approve-with-changes, Delta 2 approve; exit-4 notes fixed; `deliberate:` `TERM=dumb`/`--no-color`, lone `-`, `--surfaces -` (P3's reviewed choices).
+- P4 platform: approve (round 1); `deliberate:` the 300 s `cargo test` limit in `relais.toml` (a warm run takes 3.7 s).
 
 ## P4 decisions
 Taken before building P4, where t15 left the shape open; the conformance test states each.
