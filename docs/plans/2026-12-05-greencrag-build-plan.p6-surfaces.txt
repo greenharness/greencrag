@@ -88,6 +88,7 @@ cli:relais native router-observe | infra:route-session-model
 cli:relais native review-outcome
 cli:relais native router-envelope | infra:route-session-model
 cli:relais native learning-envelope | infra:learn-routing-from-history
+cli:relais native session-state | infra:work-programme-tickets
 cli:relais status
 cli:relais explain
 cli:relais resume
