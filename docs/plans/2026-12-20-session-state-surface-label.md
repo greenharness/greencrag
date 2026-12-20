@@ -13,4 +13,4 @@ t24 found `cli:relais native session-state` (hook plumbing, relais t26) as a sur
 1. Add the line after the other `cli:relais native` keys in `docs/plans/2026-12-05-greencrag-build-plan.p6-surfaces.txt`; run `greencrag check --surfaces` on that list against relais.
 
 ## Verification
-`greencrag check -C <relais> --surfaces <list>` shows no finding for the new key.
+Observed 2026-12-20: `greencrag check -C <relais at 81714901f>` prints `ok`. `check --surfaces docs/plans/2026-12-05-greencrag-build-plan.p6-surfaces.txt` gives the same 7 findings before and after the line (`surface-unknown` `programme adopt`; `surface-unmapped` `programme launch`, `launches`, `wait`, `watch`, `capacity`, `plugin:classic.UserPromptSubmit`), none for `cli:relais native session-state`.
