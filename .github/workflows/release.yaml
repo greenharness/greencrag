@@ -82,7 +82,7 @@ jobs:
     name: ${{ matrix.target }}
     needs: guard
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       # One broken target must not hide the others: a partial release is
       # something to see in full, not to discover one platform at a time.
@@ -95,9 +95,9 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: macos-15-intel
           - target: x86_64-apple-darwin
-            os: macos-latest
+            os: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Install toolchain for the target
@@ -129,7 +129,7 @@ jobs:
       # catches, because tests never touch the packaged artifact.
       - name: The packaged binary runs
         # aarch64 Linux builds on its own arch (native arm runner).
-        if: matrix.target != 'x86_64-apple-darwin'
+        if: matrix.target != 'aarch64-apple-darwin'
         env:
           VERSION: ${{ needs.guard.outputs.version }}
           TARGET: ${{ matrix.target }}
@@ -144,6 +144,15 @@ jobs:
           grep -q "$VERSION" <<< "$version_text"
           echo "the packaged binary answers --help and --version"
 
+      # The Intel runner cannot execute it. Apple Silicon refuses a binary with
+      # no valid signature, so check what can be checked here.
+      - name: The arm64 macOS binary is signed for Apple Silicon
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          set -euo pipefail
+          bin="target/${{ matrix.target }}/release/greencrag"
+          [ "$(lipo -archs "$bin")" = arm64 ]
+          codesign --verify --verbose "$bin"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
@@ -476,7 +485,7 @@ jobs:
     # macOS because that is where nearly every brew user of this tool is, and
     # because the bottle-less formula builds from the darwin release asset —
     # the same bytes an actual user downloads.
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 20
     permissions:
       contents: read
