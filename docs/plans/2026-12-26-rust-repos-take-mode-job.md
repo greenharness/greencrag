@@ -12,3 +12,12 @@ Part of [The Rust repositories take the mode job](https://github.com/fredericrou
 ## Code review
 
 - greencrag: platform (the rest left out: one workflow file, no Python)
+
+The branch also refreshes the vendored decisions pack and the generated
+`AGENTS.md` block, both behind when it started: a refresh rides the change at
+hand, never a sweep of its own.
+
+## Implementation review
+
+- implementation-review: approve; its one finding fixed (the line above). 99k tokens, 50 s.
+- platform: approve, no finding. 61k tokens, 29 s.
