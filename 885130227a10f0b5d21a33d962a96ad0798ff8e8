@@ -1,0 +1,17 @@
+greengate-provenance-v1
+commit 885130227a10f0b5d21a33d962a96ad0798ff8e8
+tree e99c0843079c9029291fb41981d65a6615d28582
+canon 95bac65f3d6fccb428d2c880cc41580970cc63f1
+patch c2271f9e2c52a2f1fc7140b58591c0f9f53f6228
+plan docs/plans/2026-12-26-rust-repos-take-mode-job.md 2ed1a7c41e6660439be1df881bbc77f83e024d32f62e7bc109be2b21075c5e5b
+review reviewed aeb23f1fcfe7fbda988cd603ddd802656cd2de207d8f2d32e76dc4cec583949d
+code-review platform reviewed aeb23f1fcfe7fbda988cd603ddd802656cd2de207d8f2d32e76dc4cec583949d
+preview not-required
+producer greenbelay 6.38.0
+
+-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg7UOvJ8myo4dhW907VFty7T/bUV
+RFQerK+MWJ4bjChwcAAAAUZ3JlZW5nYXRlLXByb3ZlbmFuY2UAAAAAAAAABnNoYTUxMgAA
+AFMAAAALc3NoLWVkMjU1MTkAAABAdSf4tKzyazAN1c5t4Ci6PBapqnV2PkZwLP4jMFq9sz
+3MoRbTxk/G7gni5NnroPNoExtNFJjAT2stLP8CSfUnBg==
+-----END SSH SIGNATURE-----
