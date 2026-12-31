@@ -1,4 +1,4 @@
-# relais 81714901f: cli keys from surfaces_cli.py, tool/slash/plugin from register.ts, hook from install/settings.rs; spec keys kept from a3ac8d277
+# relais f51297b7c8 (last commit named relais, before 022f7463ec renamed it greenlift): cli keys from surfaces_cli.py, tool/slash/plugin from register.ts, hook from install/settings.rs; spec keys kept from a3ac8d277
 # a key map-O routes to infra or unmapped carries that label after ' | '
 tool:run
 tool:onboard
@@ -66,6 +66,7 @@ plugin:turn.complete
 plugin:prompt.submit
 plugin:prompt.compose
 plugin:ui.render Pane
+plugin:classic.UserPromptSubmit
 cli:relais doctor
 cli:relais init
 cli:relais quiet watch
@@ -75,6 +76,7 @@ cli:relais trust holdouts
 cli:relais plan
 cli:relais run
 cli:relais native decide-nonce | infra:run-a-task-verified
+cli:relais native session-state | infra:work-programme-tickets
 cli:relais native hello | infra:dispatch-run-agents
 cli:relais native bound | infra:dispatch-run-agents
 cli:relais native stopped | infra:dispatch-run-agents
@@ -88,9 +90,10 @@ cli:relais native router-observe | infra:route-session-model
 cli:relais native review-outcome
 cli:relais native router-envelope | infra:route-session-model
 cli:relais native learning-envelope | infra:learn-routing-from-history
-cli:relais native session-state | infra:work-programme-tickets
+cli:relais find-session | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
 cli:relais status
 cli:relais explain
+cli:relais wait run | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
 cli:relais resume
 cli:relais report
 cli:relais report runs
@@ -125,17 +128,43 @@ cli:relais coordinator stop
 cli:relais decide
 cli:relais evidence attach
 cli:relais programme list
+cli:relais programme merge-map | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
+cli:relais programme next-id | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
+cli:relais programme bump | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
+cli:relais programme unbump | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
+cli:relais programme bumps | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
 cli:relais programme frontier
+cli:relais programme graph
 cli:relais programme show
 cli:relais programme check
+cli:relais programme new-ticket
+cli:relais programme file-inbox
+cli:relais programme rename-ticket
+cli:relais programme ids
 cli:relais programme claim
+cli:relais programme relaunch | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
 cli:relais programme launch
 cli:relais programme launches
+cli:relais programme follow | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
+cli:relais programme close-pane | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
 cli:relais programme wait
 cli:relais programme watch
 cli:relais programme capacity
+cli:relais programme drive
+cli:relais programme rearm
+cli:relais programme replay | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
+cli:relais programme reap
+cli:relais programme reclaim | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
+cli:relais programme stranded | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
+cli:relais programme repos
+cli:relais programme repos clone | unmapped:no feature at relais f51297b7c8 owns it; relais ticket files a Scenario
+cli:relais programme tick
+cli:relais programme notify
+cli:relais programme holders
 cli:relais programme release
 cli:relais programme session
 cli:relais programme next
+cli:relais slots
+cli:relais orchestrator
 cli:relais hook
-plugin:classic.UserPromptSubmit
+plugin:session.attach
