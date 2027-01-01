@@ -111,7 +111,7 @@ jobs:
           # <<< greengate pull-request mode
       - id: pushgate
         if: steps.mode.outputs.full == 'false'
-        uses: greenharness/greensummit@9a54c1db68fc641e123f91fbb98a715bba5474ab # v2.0.0
+        uses: greenharness/greensummit@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
         with:
           platform: any # the push gate ran on the laptop; any platform proves it ran
       - name: greensummit/push-gate
@@ -126,7 +126,10 @@ jobs:
           set -euo pipefail
           # amont signs the note only once every pre-push block gate passed on
           # this tree, so one verified gate means the whole push gate ran.
-          if [ -n "$GATES" ] && [ "$GATES" != "[]" ]; then
+          # A `ci-main-*` gate is main's own signature (the `sign` job) and
+          # says nothing about the laptop's push gate, so it does not count.
+          local_gates=$(printf '%s' "${GATES:-[]}" | jq '[.[] | select(startswith("ci-main-") | not)] | length')
+          if [ "$local_gates" -gt 0 ]; then
             state=success desc="push gate verified on this tree"
           else
             state=failure desc="no push-gate attestation for this tree: run greengate land, then push again"
@@ -149,34 +152,73 @@ jobs:
     needs: mode
     if: needs.mode.outputs.full == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      suite_ran: ${{ steps.ran.outputs.suite_ran }}
     steps:
       - uses: actions/checkout@v4
       # Skips `cargo test` only when a signature by a key in
       # .github/allowed_signers covers this exact tree on this platform;
       # anything else runs it. fmt and clippy mirror pre-commit and always run.
       - id: attest
-        uses: greenharness/greensummit@v2
+        uses: greenharness/greensummit@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+      # `ci-main-rust` is main's own signature (the `sign` job below). The one
+      # gate .github/greensummit-inputs marks `@version-exempt` (ADR-0110), so
+      # a commit that only bumps the version keeps it and skips `cargo test`.
+      # Read from this step alone: a laptop key cannot grant it. Fail-open:
+      # anything unverified runs the tests.
+      - id: main
+        uses: greenharness/greensummit@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          principal: ci@main
+      - name: ci-main-rust reused
+        if: contains(fromJSON(steps.main.outputs.gates || '[]'), 'ci-main-rust')
+        shell: bash
+        run: echo "ci-main-rust reused; cargo test not run, but for the version test" | tee -a "$GITHUB_STEP_SUMMARY"
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - if: ${{ needs.mode.outputs.mode != 'rnd' && !contains(fromJSON(steps.attest.outputs.gates || '[]'), 'pre-push-cargo-test') }}
-        run: cargo test --locked
-      # rnd: the only run of this suite, so no attestation skips it; every
-      # failure, in a log that main-tests reads. It runs after a red step above,
-      # so the status names the red tests too.
+      # The one test that reads this crate's own version. It stays out of
+      # `ci-main-rust` (ci.version-exempt-gates-read-no-version), so no note
+      # ever skips it: a bump is exactly what it has to see.
+      # The count check fails a rename, which would otherwise run nothing here
+      # and put the test back into the gate.
+      - id: version
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/main-tests"
+          cargo test --locked --test cli short_and_long_version 2>&1 | tee "$RUNNER_TEMP/main-tests/test.log"
+          grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/main-tests/test.log"
+      - id: plain
+        if: ${{ needs.mode.outputs.mode != 'rnd' && !contains(fromJSON(steps.attest.outputs.gates || '[]'), 'pre-push-cargo-test') && !contains(fromJSON(steps.main.outputs.gates || '[]'), 'ci-main-rust') }}
+        run: cargo test --locked -- --skip short_and_long_version
+      # rnd: the only run of this suite, so no laptop attestation skips it; only
+      # main's own `ci-main-rust` does. Every failure, in a log that main-tests
+      # reads. It runs after a red step above, so the status names the red
+      # tests too.
       - id: suite
-        if: ${{ !cancelled() && needs.mode.outputs.mode == 'rnd' }}
+        if: ${{ !cancelled() && needs.mode.outputs.mode == 'rnd' && !contains(fromJSON(steps.main.outputs.gates || '[]'), 'ci-main-rust') }}
         shell: bash
         env:
           CARGO_TERM_COLOR: never
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/main-tests"
-          cargo test --locked --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/main-tests/test.log"
+          cargo test --locked --no-fail-fast -- --skip short_and_long_version 2>&1 | tee -a "$RUNNER_TEMP/main-tests/test.log"
+      # What `sign` waits for: this run ran the suite and it passed. A run that
+      # reused the gate signs nothing.
+      - id: ran
+        if: ${{ steps.plain.outcome == 'success' || steps.suite.outcome == 'success' }}
+        run: echo "suite_ran=true" >> "$GITHUB_OUTPUT"
+      # The signed `ci-main-rust` note is main's own proof that this tree's
+      # suite passed, so a reused leg reports success.
       - name: this leg's report, for main-tests
         if: ${{ always() && needs.mode.outputs.mode == 'rnd' }}
         shell: bash
         env:
-          TESTS: ${{ steps.suite.outcome }}
+          TESTS: ${{ steps.version.outcome == 'success' && (contains(fromJSON(steps.main.outputs.gates || '[]'), 'ci-main-rust') && 'success' || steps.suite.outcome) || 'failure' }}
           JOB: ${{ job.status }}
         run: |
           mkdir -p "$RUNNER_TEMP/main-tests"
@@ -188,6 +230,43 @@ jobs:
           path: ${{ runner.temp }}/main-tests
           overwrite: true # a re-run of this leg replaces its report
           retention-days: 7
+
+  # main only: sign the gate `ci-main-rust` ("main's suite passed on this
+  # tree") as a greensummit note, which a later version-only bump reuses
+  # (ADR-0110). Its own job, so the key never shares a runner with the tests,
+  # and only when the suite ran and passed. Secret ATTEST_SIGNING_KEY, public
+  # half the `ci@main` line in .github/allowed_signers.
+  sign:
+    needs: rust
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.rust.outputs.suite_ran == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # refs/notes/greensummit
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: sign
+        uses: greenharness/greensummit/sign@7e00ef11a4cbc01c9c45738d7da7ea7f94f99984 # v2.1.0
+        with:
+          key: ${{ secrets.ATTEST_SIGNING_KEY }}
+          gates: ci-main-rust
+          producer: main-sign
+      - name: ci-main-rust reached origin
+        shell: bash
+        env:
+          STATUS: ${{ steps.sign.outputs.status }}
+        run: |
+          set -euo pipefail
+          case "$STATUS" in
+            pushed | already-present)
+              echo "ci-main-rust signed by ci@main for tree $(git rev-parse --short=7 'HEAD^{tree}'): $STATUS"
+              ;;
+            *)
+              echo "::error::ci-main-rust not signed (status: ${STATUS:-none}); a version bump of this tree runs the suite again"
+              echo "next: check the secret ATTEST_SIGNING_KEY and its ci@main line in .github/allowed_signers, then re-run this job" >&2
+              exit 1
+              ;;
+          esac
 
   msrv:
     # A `rust-version` nobody compiles against is a comment with syntax.
