@@ -173,12 +173,17 @@ jobs:
       - name: ci-main-rust reused
         if: contains(fromJSON(steps.main.outputs.gates || '[]'), 'ci-main-rust')
         shell: bash
-        run: echo "ci-main-rust reused; cargo test not run" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: echo "ci-main-rust reused; cargo test not run, but for the version test" | tee -a "$GITHUB_STEP_SUMMARY"
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      # The one test that reads this crate's own version. It stays out of
+      # `ci-main-rust` (ci.version-exempt-gates-read-no-version), so no note
+      # ever skips it: a bump is exactly what it has to see.
+      - id: version
+        run: cargo test --locked --test cli short_and_long_version
       - id: plain
         if: ${{ needs.mode.outputs.mode != 'rnd' && !contains(fromJSON(steps.attest.outputs.gates || '[]'), 'pre-push-cargo-test') && !contains(fromJSON(steps.main.outputs.gates || '[]'), 'ci-main-rust') }}
-        run: cargo test --locked
+        run: cargo test --locked -- --skip short_and_long_version
       # rnd: the only run of this suite, so no laptop attestation skips it; only
       # main's own `ci-main-rust` does. Every failure, in a log that main-tests
       # reads. It runs after a red step above, so the status names the red
@@ -191,7 +196,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/main-tests"
-          cargo test --locked --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/main-tests/test.log"
+          cargo test --locked --no-fail-fast -- --skip short_and_long_version 2>&1 | tee "$RUNNER_TEMP/main-tests/test.log"
       # What `sign` waits for: this run ran the suite and it passed. A run that
       # reused the gate signs nothing.
       - id: ran
@@ -203,7 +208,7 @@ jobs:
         if: ${{ always() && needs.mode.outputs.mode == 'rnd' }}
         shell: bash
         env:
-          TESTS: ${{ contains(fromJSON(steps.main.outputs.gates || '[]'), 'ci-main-rust') && 'success' || steps.suite.outcome }}
+          TESTS: ${{ steps.version.outcome == 'success' && (contains(fromJSON(steps.main.outputs.gates || '[]'), 'ci-main-rust') && 'success' || steps.suite.outcome) || 'failure' }}
           JOB: ${{ job.status }}
         run: |
           mkdir -p "$RUNNER_TEMP/main-tests"

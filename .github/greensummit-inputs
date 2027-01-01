@@ -1,4 +1,6 @@
 # A version-only bump keeps main's `ci-main-rust` (decisions ADR-0110).
-# The gate runs `cargo test`, which reads neither the version nor the
-# CHANGELOG; a test that starts to must take this line out.
+# The gate is `cargo test` without `short_and_long_version`, the one test
+# that reads the version; CI runs that one unconditionally. Nothing in the
+# gate reads the CHANGELOG. A test that starts to read either must be skipped
+# from the gate the same way.
 @version-exempt ci-main-rust
