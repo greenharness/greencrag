@@ -1,8 +1,12 @@
 # Changelog
 
+## v0.1.2
+
+- Development dependency `serde_json` updated past RUSTSEC-2026-0649, -0650 and -0659. No change to the tool.
+
 ## v0.1.1
 
-- No change to the tool. CI now reuses the test run of main across a version-only release.
+- Tagged and not published: the release guard refused the advisories fixed in 0.1.2. CI now reuses the test run of main across a version-only release.
 
 ## v0.1.0
 
