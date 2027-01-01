@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.1
+
+- No change to the tool. CI now reuses the test run of main across a version-only release.
+
 ## v0.1.0
 
 - Scaffold: command line, exit codes, release pipeline.
