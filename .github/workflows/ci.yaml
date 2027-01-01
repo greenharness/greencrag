@@ -179,8 +179,18 @@ jobs:
       # The one test that reads this crate's own version. It stays out of
       # `ci-main-rust` (ci.version-exempt-gates-read-no-version), so no note
       # ever skips it: a bump is exactly what it has to see.
+      # The count check fails a rename, which would otherwise run nothing here
+      # and put the test back into the gate.
       - id: version
-        run: cargo test --locked --test cli short_and_long_version
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/main-tests"
+          cargo test --locked --test cli short_and_long_version 2>&1 | tee "$RUNNER_TEMP/main-tests/test.log"
+          grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/main-tests/test.log"
       - id: plain
         if: ${{ needs.mode.outputs.mode != 'rnd' && !contains(fromJSON(steps.attest.outputs.gates || '[]'), 'pre-push-cargo-test') && !contains(fromJSON(steps.main.outputs.gates || '[]'), 'ci-main-rust') }}
         run: cargo test --locked -- --skip short_and_long_version
@@ -196,7 +206,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/main-tests"
-          cargo test --locked --no-fail-fast -- --skip short_and_long_version 2>&1 | tee "$RUNNER_TEMP/main-tests/test.log"
+          cargo test --locked --no-fail-fast -- --skip short_and_long_version 2>&1 | tee -a "$RUNNER_TEMP/main-tests/test.log"
       # What `sign` waits for: this run ran the suite and it passed. A run that
       # reused the gate signs nothing.
       - id: ran
