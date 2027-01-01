@@ -10,3 +10,7 @@ Part of [Rust CLI version route](https://github.com/fredericrous/decisions/blob/
 ## Code review
 
 - greencrag: platform (backend, lang:rust, unix, tui left out: only CI YAML, a signer line, a spec file and a version bump)
+
+## Implementation review
+- implementation-review (opus): approve after two deltas. Fixed: version test kept out of the exempt gate, its step logged and guarded.
+- platform (sonnet): approve after two deltas. Deliberate: the signing key is a plain repository secret, as grh's; filed as a follow-up.
